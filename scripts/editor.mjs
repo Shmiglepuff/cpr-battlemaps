@@ -614,6 +614,8 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     if (key === "replace") return this.library.replaceSelected();
     if (key === "catalog") return this.library.toggle();
     if (key === "zip") return this.library.upload();
+    if (key === "backup") return this.library.backup();
+    if (key === "restore") return this.library.upload(true);
     if (key === "rescan") return this.library.reload(this.library.filter.value);
     if (key === "prev" || key === "next") {
       this.library.page += key === "prev" ? -1 : 1;

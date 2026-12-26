@@ -80,7 +80,9 @@ export function residence(map, library) {
       at("entry", 6.5, 6.5);
       if (a.furnished) {
         for (const [file, x, y, rotation = 0] of a.preset.items) {
-          const asset = library.find((v) => v.src?.endsWith("/" + file));
+          const asset = library.find(
+            (v) => v.path === file || v.src?.endsWith("/" + file),
+          );
           if (!asset) throw Error("Не найден предмет для обстановки квартиры.");
           const obj = prop(asset, x, y);
           obj.rotation = rotation;

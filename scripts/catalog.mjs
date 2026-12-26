@@ -1,12 +1,14 @@
 import { blank, CELL, item, ID, prop } from "./plan.mjs";
+import { exportLibrary, restoreLibrary } from "./backup.mjs";
 import { folder, importPack } from "./archive.mjs";
 import { residence } from "./residential.mjs";
 import { apartment } from "./apartments.mjs";
+import { libraryData, importedRow, addBuiltins } from "./rooms.mjs";
 import { chooseSuite } from "./suites.mjs";
 
 const category = {
-  maps: "Дома и промзона · 2MT",
   suites: "Готовые квартиры",
+  maps: "Дома и промзона · 2MT",
   tc: "Жильё · TC Modern",
   homeAll: "Квартира · все предметы",
   homeDesign: "Квартира · авторские вещи",
@@ -95,72 +97,108 @@ export async function collect() {
     picker = foundry.applications.apps.FilePicker.implementation;
   const data = async (path) =>
     await picker.browse("data", path).catch(() => ({ files: [], dirs: [] }));
+  const { builtin, names, packs } = await libraryData();
   const root = folder(),
     parent = await data("worlds/" + game.world.id);
   if (parent.dirs.includes(root)) {
     const content = await data(root);
     if (content.files.includes(root + "/catalog.json")) {
-      const res = await fetch(root + "/catalog.json", { cache: "no-cache" });
-      if (!res.ok) throw Error("Не удалось открыть библиотеку мира.");
-      const rows = await res.json();
-      for (const a of rows) {
-        if (
-          !Object.hasOwn(category, a.cat) ||
-          !local(root + "/" + a.src) ||
-          !local(root + "/" + a.thumb)
-        )
-          continue;
-        entries.push({
-          ...a,
-          src: root + "/" + a.src,
-          thumb: root + "/" + a.thumb,
-        });
-      }
-      const empty = entries.find((a) => a.mega === 2);
-      if (
-        empty &&
-        empty.preset?.items?.length &&
-        empty.preset.items.every(([file]) =>
-          entries.some(
-            (a) => a.src === root + "/" + file && a.cat.startsWith("home"),
-          ),
-        )
-      ) {
-        entries.splice(entries.indexOf(empty) + 1, 0, {
-          ...empty,
-          label: empty.preset.label,
-          furnished: true,
-          search:
-            "квартира с мебелью готовая обстановка киберпанк мегабашня нетраннер",
-        });
-      }
-      const house = entries.find((a) => a.apt === 7);
-      if (
-        house &&
-        [1, 2, 3, 4, 5, 6].every((n) => entries.some((a) => a.apt === n))
-      ) {
-        for (const [label, units] of [
-          ["Жилой дом Б", [4, 5, 6]],
-          ["Жилой дом А", [1, 2, 3]],
-        ])
-          entries.unshift({
-            ...house,
-            units,
-            label,
-            thumb: entries.find((a) => a.apt === units[0]).thumb,
+      try {
+        const res = await fetch(root + "/catalog.json", { cache: "no-cache" });
+        if (!res.ok) throw Error();
+        const rows = await res.json();
+        if (!Array.isArray(rows)) throw Error();
+        const directories = new Set(
+          rows
+            .filter((a) => a && typeof a.src === "string" && names.has(a.src))
+            .map((a) => a.src.split("/")[0]),
+        );
+        const available = new Set();
+        await Promise.all(
+          [...directories].map(async (d) => {
+            const path = root + "/" + d;
+            if (!content.dirs.includes(path)) return;
+            for (const file of (await data(path)).files) available.add(file);
+          }),
+        );
+        for (const a of rows) {
+          if (
+            !a ||
+            !Object.hasOwn(category, a.cat) ||
+            !local(root + "/" + a.src) ||
+            !local(root + "/" + a.thumb) ||
+            typeof a.label !== "string"
+          )
+            continue;
+          if (
+            a.src.startsWith("suites/") &&
+            builtin.some((o) => o.src.endsWith("/" + a.src.split("/").at(-1)))
+          )
+            continue;
+          const ref = names.get(a.src);
+          if (ref && !available.has(root + "/" + a.src)) continue;
+          entries.push({
+            ...a,
+            match: ref?.match,
+            path: a.src,
+            src: root + "/" + a.src,
+            thumb: root + "/" + a.thumb,
           });
+        }
+      } catch {
+        ui.notifications.warn(
+          "Не удалось прочитать каталог мира. Встроенные квартиры доступны.",
+        );
       }
     }
+    const known = new Set(entries.map((a) => a.path));
     for (const name of ["props", "maps"]) {
       if (!content.dirs.includes(root + "/" + name)) continue;
-      for (const src of (await data(root + "/" + name)).files.filter(local))
-        entries.push({
-          cat: name === "props" ? "custom" : "custommap",
-          src,
-          label: text(src),
+      for (const src of (await data(root + "/" + name)).files.filter(local)) {
+        const row = importedRow(src, packs);
+        if (row && known.has(row.path)) continue;
+        if (row) known.add(row.path);
+        entries.push(
+          row ?? {
+            cat: name === "props" ? "custom" : "custommap",
+            src,
+            label: text(src),
+          },
+        );
+      }
+    }
+    const empty = entries.find((a) => a.mega === 2);
+    if (
+      empty?.preset?.items?.length &&
+      empty.preset.items.every(([file]) => known.has(file))
+    ) {
+      entries.splice(entries.indexOf(empty) + 1, 0, {
+        ...empty,
+        label: empty.preset.label,
+        furnished: true,
+        search:
+          "квартира с мебелью готовая обстановка киберпанк мегабашня нетраннер",
+      });
+    }
+    const house = entries.find((a) => a.apt === 7);
+    if (
+      house &&
+      [1, 2, 3, 4, 5, 6].every((n) => entries.some((a) => a.apt === n))
+    ) {
+      for (const [label, units] of [
+        ["Жилой дом Б", [4, 5, 6]],
+        ["Жилой дом А", [1, 2, 3]],
+      ]) {
+        entries.unshift({
+          ...house,
+          units,
+          label,
+          thumb: entries.find((a) => a.apt === units[0]).thumb,
         });
+      }
     }
   }
+  addBuiltins(entries, builtin);
   const block = entries.find((a) => a.block === 3);
   if (block && entries.filter((a) => a.block).length === 5)
     entries.unshift({ ...block, label: "Жилой блок · 5 этажей", block: "all" });
@@ -594,29 +632,93 @@ export class Library {
         node.classList.toggle("on", node.dataset.b === "pick-" + i);
     }
   }
-  async upload() {
-    const d = await foundry.applications.api.DialogV2.prompt({
-      window: { title: "Загрузить ZIP в мир" },
+  progress(i, total, action = "Загрузка") {
+    this.ed.q("[data-total]").textContent = action + " " + i + " / " + total;
+  }
+  async backup() {
+    const ok = await foundry.applications.api.DialogV2.confirm({
+      window: { title: "Сохранить библиотеку" },
       content:
-        '<p>Выберите архив с изображениями PNG, JPG или WebP. Извлекаются только изображения. До 384 МБ.</p><input name="zip" type="file" accept=".zip" required><select name="usage"><option value="props">Предметы</option><option value="maps">Фоны карт</option></select>',
+        "<p>Скачать личную библиотеку мира одним ZIP? В копию войдут предметы, фоны, миниатюры, каталог и сведения об авторах из папки volt-maps.</p><p>Сцены и персонажи хранятся отдельно. Встроенные квартиры уже есть в модуле. Копию со сторонними материалами храните у себя.</p>",
+      yes: { label: "Скачать ZIP" },
+      no: { label: "Отмена" },
+    });
+    if (!ok) return;
+    try {
+      const data = await exportLibrary(this.progress.bind(this));
+      const link = document.createElement("a");
+      link.download =
+        "VOLT-" +
+        game.world.id +
+        "-" +
+        new Date().toISOString().slice(0, 10) +
+        ".zip";
+      link.href = URL.createObjectURL(data);
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      ui.notifications.info(
+        "Копия библиотеки готова. Размер " +
+          (data.size / 1024 ** 2).toFixed(1) +
+          " МБ.",
+      );
+    } finally {
+      this.draw();
+    }
+  }
+  async upload(restore = false) {
+    const d = await foundry.applications.api.DialogV2.prompt({
+      window: {
+        title: restore ? "Восстановить библиотеку" : "Добавить наборы в мир",
+      },
+      render: (_, dialog) => {
+        const input = dialog.element.querySelector('input[name="zip"]');
+        input.multiple = !restore;
+        input.accept = ".zip";
+      },
+      content: restore
+        ? '<p>Выберите копию VOLT до 768 МБ. Совпадающие файлы будут пропущены. При конфликте имён восстановление остановится без перезаписи.</p><input name="zip" type="file" accept=".zip" required>'
+        : '<p>Выберите один или несколько архивов ZIP с PNG, JPG или WebP. До 384 МБ на архив. Известные наборы подключатся к планировкам автоматически.</p><input name="zip" type="file" accept=".zip" multiple required><select name="usage"><option value="auto">Автоматически</option><option value="props">Все файлы как предметы</option><option value="maps">Все файлы как фоны карт</option></select>',
       ok: {
-        label: "Добавить",
-        callback: (_, b) => [
-          b.form.elements.zip.files[0],
-          b.form.elements.usage.value === "maps",
-        ],
+        label: restore ? "Восстановить" : "Добавить",
+        callback: (_, b) => ({
+          files: [...b.form.elements.zip.files],
+          mode: b.form.elements.usage?.value,
+        }),
       },
       rejectClose: false,
     });
-    if (!d?.[0]) return;
-    const n = await importPack(
-      d[0],
-      d[1],
-      (i, total) =>
-        (this.ed.q("[data-total]").textContent =
-          "Загрузка " + i + " / " + total),
-    );
-    await this.reload(d[1] ? "custommap" : "custom");
-    ui.notifications.info("Добавлено изображений — " + n);
+    if (!d?.files?.length) return;
+    const progress = this.progress.bind(this);
+    try {
+      if (restore) {
+        const { saved, total } = await restoreLibrary(d.files[0], progress);
+        ui.notifications.info(
+          "Восстановлено файлов — " +
+            saved +
+            ". Уже было в мире — " +
+            (total - saved) +
+            ".",
+        );
+      } else {
+        const known = new Set(this.entries.map((a) => a.path).filter(Boolean));
+        let n = 0;
+        for (const z of d.files)
+          n += await importPack(z, d.mode, progress, known);
+        ui.notifications.info(
+          "Добавлено изображений — " + n + ". Совпадающие файлы пропущены.",
+        );
+      }
+    } finally {
+      if (this.box.isConnected)
+        await this.reload(
+          restore
+            ? "suites"
+            : d.mode === "maps"
+              ? "custommap"
+              : d.mode === "props"
+                ? "custom"
+                : "suites",
+        );
+    }
   }
 }
