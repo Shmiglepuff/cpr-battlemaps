@@ -20,6 +20,7 @@ import {
 import { changeUnit } from "./apartments.mjs";
 import { Library } from "./catalog.mjs";
 import { GroupTemplates } from "./group-templates.mjs";
+import { transferMap } from "./map-dialog.mjs";
 import { Board } from "./draw.mjs";
 import { Observer } from "./pov.mjs";
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } =
@@ -576,8 +577,8 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       }
       if (o?.unit && k === "unit") {
         const next =
-          this.library.entries?.find((a) => a.apt === Number(t.value)) ||
-          o.choices?.find((a) => a.apt === Number(t.value));
+          o.choices?.find((a) => a.apt === Number(t.value)) ||
+          this.library.entries?.find((a) => a.apt === Number(t.value));
         if (next) changeUnit(this.floor, o, next);
       }
       if (o && k === "hp") o.hp = Math.max(1, Math.min(200, Number(t.value)));
@@ -830,6 +831,8 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
   }
   async command(key) {
     const scene = this.source;
+    if (key === "map-export" || key === "map-import")
+      return transferMap(this, key, city()?.getPins() || []);
     if (key === "templates") return this.templates.toggle();
     if (key === "closeTemplates") return this.templates.close();
     if (key === "saveTemplate") return this.templates.save();

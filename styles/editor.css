@@ -56,6 +56,50 @@
 .volt-editor .vb-rail .vb-transfer {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+.vb-map-dialog {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.vb-map-dialog p {
+  margin: 0;
+  line-height: 1.4;
+}
+.vb-map-dialog label {
+  display: grid;
+  gap: 5px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.vb-map-dialog :is(select, input) {
+  width: 100%;
+}
+.vb-map-levels {
+  max-height: min(28vh, 220px);
+  overflow: auto;
+  margin-top: 6px;
+  border: 1px solid #8794a34d;
+  border-radius: 4px;
+  scrollbar-width: thin;
+}
+.vb-map-levels > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 78px 93px;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.vb-map-levels > div:first-child {
+  font-size: 12px;
+  background: #4aafb926;
+}
+.vb-map-levels > div + div {
+  border-top: 1px solid #8794a336;
+}
+.vb-map-levels > div > :not(:first-child) {
+  text-align: right;
+}
 .vb-template-picker .vb-choices {
   max-height: min(40vh, 360px);
   overflow: auto;

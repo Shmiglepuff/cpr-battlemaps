@@ -20,7 +20,7 @@ function validate(ok, msg = "Повреждённый или неподдерж�
   if (!ok) throw Error(msg);
 }
 export async function* unpack(file, backup = false) {
-  const templates = backup === "templates";
+  const portable = backup === "templates" || backup === "map";
   validate(
     file.size >= 22 && file.size <= (backup ? 768 : 384) * MB,
     backup ? "Выберите ZIP до 768 МБ." : "Выберите ZIP до 384 МБ.",
@@ -55,11 +55,13 @@ export async function* unpack(file, backup = false) {
     p += 46 + n + u16(p + 30) + u16(p + 32);
     validate(p <= e);
     const ext = name.split(".").pop().toLowerCase();
-    if (templates) {
+    if (portable) {
       validate(
-        name === "volt-templates.json" ||
+        name === "volt-" + backup + ".json" ||
           /^images\/[0-9]+\.(png|jpe?g|webp)$/.test(name),
-        "Выберите ZIP из раздела «Шаблоны → Экспорт».",
+        backup === "map"
+          ? "Выберите ZIP из раздела «Перенос карты → Экспорт»."
+          : "Выберите ZIP из раздела «Шаблоны → Экспорт».",
       );
     } else if (backup) {
       validate(

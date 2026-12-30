@@ -1,12 +1,13 @@
-import { folder, manager, unpack, validateImage } from "./archive.mjs";
-import { writer } from "./backup.mjs";
+import {
+  pack,
+  readPack,
+  sameFile,
+  installImages,
+} from "./transfer-archive.mjs";
 import { props } from "./plan.mjs";
 import { libraryData } from "./rooms.mjs";
 import { isFurnishing } from "./selection.mjs";
 
-const manifest = "volt-templates.json";
-const format = "volt-templates/1";
-const MB = 1024 ** 2;
 export const fold = (text) =>
   text.trim().toLocaleLowerCase("ru").replaceAll("ё", "е");
 
@@ -71,117 +72,27 @@ function groups(entries, convert) {
   });
 }
 
-async function localImage(src) {
-  check(
-    typeof src === "string" &&
-      /^(worlds|modules|systems|assets|icons|tiles|maps|uploads)\/.+\.(png|jpe?g|webp|svg|avif)$/i.test(
-        src,
-      ) &&
-      !/[\\?#\x00-\x1f]|(^|\/)\.\.?(\/|$)|%(25|2f|5c)/i.test(
-        decodeURIComponent(src),
-      ),
-    "Нужно локальное изображение предмета.",
-  );
-  const res = await fetch(src, {
-    cache: "no-store",
-    mode: "same-origin",
-    redirect: "error",
-  });
-  check(res.ok, "Не удалось загрузить изображение предмета.");
-  const blob = await res.blob();
-  check(blob.size <= 48 * MB, "Изображение больше 48 МБ.");
-  return blob;
-}
-
-// A template ZIP only contains raster images, even for an SVG tile.
-async function imageBytes(src) {
-  let blob = await localImage(src);
-  if (/\.(svg|avif)$/i.test(src)) {
-    const img = new Image();
-    img.src = URL.createObjectURL(blob);
-    try {
-      await img.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = img.naturalWidth;
-      canvas.height = img.naturalHeight;
-      canvas.getContext("2d").drawImage(img, 0, 0);
-      blob = await new Promise((resolve) => canvas.toBlob(resolve));
-      check(blob);
-    } finally {
-      URL.revokeObjectURL(img.src);
-    }
-  }
-  return new Uint8Array(await blob.arrayBuffer());
-}
-
-async function checkImage(file) {
-  const bitmap = await createImageBitmap(file, {
-    resizeWidth: 48,
-    resizeHeight: 48,
-  });
-  bitmap.close();
-}
-
 export async function exportTemplates(entries, progress = () => {}) {
   const builtins = new Map((await furniture()).map((a) => [a.src, a.id]));
-  const images = new Map();
-  const templates = groups(entries, (item) => {
-    const out = layout(item);
-    if (item.key !== "custom") return out;
-    const src = item.src;
-    check(typeof src === "string" && src.length, "У предмета нет изображения.");
-    if (builtins.has(src)) out.builtin = builtins.get(src);
-    else {
-      if (!images.has(src)) {
-        const ext = src
-          .split(".")
-          .pop()
-          .toLowerCase()
-          .replace(/^(avif|svg)$/, "png");
-        images.set(src, {
-          path: "images/" + (images.size + 1) + "." + ext,
-          ext,
-          label: item.name,
-        });
-      }
-      out.image = images.get(src).path;
-    }
-    return out;
-  });
-  const data = new TextEncoder().encode(JSON.stringify({ format, templates }));
-  check(
-    data.length < 8 * MB && images.size < 9999,
-    "Выберите меньше шаблонов для экспорта.",
+  return pack(
+    "templates",
+    (image) => {
+      const templates = groups(entries, (item) => {
+        const out = layout(item);
+        if (item.key !== "custom") return out;
+        const src = item.src;
+        check(
+          typeof src === "string" && src.length,
+          "У предмета нет изображения.",
+        );
+        if (builtins.has(src)) out.builtin = builtins.get(src);
+        else out.image = image(src, item.name);
+        return out;
+      });
+      return { templates };
+    },
+    progress,
   );
-  const zip = writer();
-  zip.add(manifest, data);
-  let done = 0;
-  for (const [src, { path, ext, label }] of images) {
-    let bytes;
-    try {
-      bytes = await imageBytes(src);
-      validateImage(bytes, ext);
-      await checkImage(new Blob([bytes]));
-    } catch {
-      throw Error(
-        "Проверьте файл предмета «" +
-          foundry.utils.escapeHTML(label) +
-          "». Нужен доступный локальный файл до 48 МБ.",
-      );
-    }
-    zip.add(path, bytes);
-    progress(++done, images.size);
-  }
-  return zip.finish();
-}
-
-async function matches(bytes, file) {
-  if (bytes.length !== file.size) return false;
-  const other = new Uint8Array(await file.arrayBuffer());
-  return bytes.every((v, i) => v === other[i]);
-}
-async function sameFile(src, file) {
-  return matches(await imageBytes(src), file);
 }
 
 // A re-import can also match the original image in the exporting world,
@@ -232,94 +143,42 @@ async function mergeNames(incoming, existing, files) {
 }
 
 export async function readTemplates(zip, existing, progress = () => {}) {
-  const paths = new Map(),
-    files = new Map();
-  let info,
-    done = 0;
-  for await (const row of unpack(zip, "templates")) {
-    if (row.name === manifest) {
-      check(!info);
-      try {
-        info = JSON.parse(await row.file.text());
-      } catch {
-        throw Error("Не удалось прочитать список шаблонов.");
-      }
-      check(
-        info?.format === format,
-        "Неподдерживаемая версия архива шаблонов VOLT.",
-      );
-    } else {
-      check(!paths.has(row.name));
-      const ext = row.name.split(".").pop();
-      const name = "volt-" + row.signature + "." + ext;
-      const src = folder() + "/groups/" + name;
-      paths.set(row.name, src);
-      if (files.has(src)) {
-        check(
-          await matches(
-            new Uint8Array(await row.file.arrayBuffer()),
-            files.get(src),
-          ),
-          "Не удалось различить два изображения в архиве.",
-        );
-      } else
-        files.set(src, new File([row.file], name, { type: row.file.type }));
-    }
-    progress(++done, row.count);
-  }
-  check(info, "В ZIP нет шаблонов VOLT. Используйте «Шаблоны → Экспорт».");
   const builtin = new Map((await furniture()).map((a) => [a.id, a.src]));
-  const used = new Set();
-  const entries = groups(info.templates, (item) => {
-    const out = layout(item);
-    check(!Object.hasOwn(item, "src"));
-    if (item.key !== "custom") {
-      check(!item.image && !item.builtin);
-      out.device = props[item.key][4] || "";
-    } else if (item.builtin) {
-      check(
-        !item.image && builtin.has(item.builtin),
-        "Встроенный предмет не найден. Проверьте версию VOLT.",
-      );
-      out.src = builtin.get(item.builtin);
-    } else {
-      check(paths.has(item.image), "В ZIP нет изображения предмета.");
-      out.src = paths.get(item.image);
-      used.add(item.image);
-    }
-    return out;
-  });
-  check(used.size === paths.size);
-  // Complete preflight before asking for confirmation or uploading anything.
-  for (const file of files.values()) {
-    try {
-      await checkImage(file);
-    } catch {
-      throw Error("Не удалось прочитать изображение в архиве шаблонов.");
-    }
-  }
+  const { data: entries, files } = await readPack(
+    "templates",
+    zip,
+    (info, image) => {
+      return groups(info.templates, (item) => {
+        const out = layout(item);
+        check(!Object.hasOwn(item, "src"));
+        if (item.key !== "custom") {
+          check(!item.image && !item.builtin);
+          out.device = props[item.key][4] || "";
+        } else if (item.builtin) {
+          check(
+            !item.image && builtin.has(item.builtin),
+            "Встроенный предмет не найден. Проверьте версию VOLT.",
+          );
+          out.src = builtin.get(item.builtin);
+        } else {
+          out.src = image(item.image);
+        }
+        return out;
+      });
+    },
+    progress,
+  );
   const additions = await mergeNames(entries, existing, files);
   return { additions, files, skipped: entries.length - additions.length };
 }
 
 export async function installTemplates(selected, files, progress = () => {}) {
-  const { put } = manager();
   const needed = new Set(
     selected
       .flatMap((e) => e.items.map((o) => o.src))
       .filter((s) => files.has(s)),
   );
-  let done = 0;
-  for (const src of needed) {
-    const file = files.get(src);
-    if (!(await put("groups/" + file.name, file))) {
-      check(
-        await sameFile(src, file),
-        "В мире уже есть другой файл с таким именем. Шаблоны не добавлены.",
-      );
-    }
-    progress(++done, needed.size);
-  }
+  await installImages("templates", files, progress, needed);
   return selected.map(({ name, items }) => ({
     id: foundry.utils.randomID(),
     name,
