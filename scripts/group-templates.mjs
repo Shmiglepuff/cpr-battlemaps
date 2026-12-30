@@ -1,9 +1,14 @@
 import { BASE, ID, CELL, props } from "./plan.mjs";
 import { envelope, isFurnishing, moveFrom, turn } from "./selection.mjs";
+import {
+  fold,
+  exportTemplates,
+  readTemplates,
+  installTemplates,
+} from "./template-transfer.mjs";
 
 const setting = "groupTemplates";
 const escape = (text) => foundry.utils.escapeHTML(String(text));
-const fold = (text) => text.trim().toLocaleLowerCase("ru").replaceAll("ё", "е");
 const fits = (box, w, h) => box.w <= w + 1e-6 && box.h <= h + 1e-6;
 const size = (box) =>
   [box.w, box.h]
@@ -75,6 +80,54 @@ function illustrate(node, items, box, onError) {
   node.replaceChildren(fragment);
 }
 
+function chooseTemplates(entries, importing, skipped = 0) {
+  const rows = entries
+    .map(
+      (entry) =>
+        `<label><input type="checkbox" name="group" checked><span>${escape(entry.name)}</span><small>${entry.renamed ? "Новое имя · " : ""}${entry.items.length} шт.</small></label>`,
+    )
+    .join("");
+  const hint = importing
+    ? "Выберите группы для этого мира. Существующие шаблоны и карта останутся без изменений."
+    : "Выберите группы для переноса в другой мир. В ZIP войдут изображения предметов из ваших наборов.";
+  return foundry.applications.api.DialogV2.prompt({
+    window: { title: importing ? "Импорт шаблонов" : "Экспорт шаблонов" },
+    position: { width: 440 },
+    content: `<div class="vb-template-picker"><p>${hint}</p>
+      ${skipped ? `<p>Уже есть в этом мире • ${skipped}</p>` : ""}
+      <label><input type="checkbox" name="allGroups" checked>Выбрать все<small></small></label>
+      <div class="vb-choices">${rows}</div>
+    </div>`,
+    render: (_, dialog) => {
+      const el = dialog.element;
+      const all = el.querySelector('[name="allGroups"]');
+      const boxes = [...el.querySelectorAll('[name="group"]')];
+      const update = () => {
+        const n = boxes.filter((box) => box.checked).length;
+        all.checked = n === boxes.length;
+        all.indeterminate = n > 0 && !all.checked;
+        all.parentElement.querySelector("small").textContent =
+          n + " / " + boxes.length;
+        el.querySelector('[data-action="ok"]').disabled = !n;
+      };
+      all.onchange = () => {
+        for (const box of boxes) box.checked = all.checked;
+        update();
+      };
+      for (const box of boxes) box.onchange = update;
+      update();
+    },
+    ok: {
+      label: importing ? "Добавить в мои шаблоны" : "Скачать ZIP",
+      callback: (_, b) => {
+        const boxes = b.form.querySelectorAll('[name="group"]');
+        return entries.filter((_, i) => boxes[i].checked);
+      },
+    },
+    rejectClose: false,
+  });
+}
+
 export class GroupTemplates {
   constructor(editor) {
     this.ed = editor;
@@ -90,6 +143,7 @@ export class GroupTemplates {
   }
   count() {
     this.ed.q("[data-template-count]").textContent = this.entries.length || "";
+    this.ed.q('[data-b="template-export"]').disabled = !this.entries.length;
   }
   async write(entries) {
     if (!game.user.isGM) return;
@@ -164,8 +218,72 @@ export class GroupTemplates {
     ]);
     this.ed.board.el.focus({ preventScroll: true });
   }
+  async transfer(action) {
+    const hint = this.ed.q("[data-template-hint]");
+    const previous = hint.textContent;
+    let status;
+    const show = (text) => {
+      status = text;
+      hint.textContent = text;
+    };
+    const progress = (label) => (n, total) => {
+      show(label + " • " + n + " / " + total);
+    };
+    try {
+      if (action === "export") {
+        const selected = await chooseTemplates(this.entries, false);
+        if (!selected?.length) return;
+        show("Подготовка ZIP…");
+        const blob = await exportTemplates(selected, progress("Экспорт"));
+        const link = document.createElement("a");
+        link.download =
+          "VOLT-templates-" + new Date().toISOString().slice(0, 10) + ".zip";
+        link.href = URL.createObjectURL(blob);
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        ui.notifications.info("Шаблонов в архиве • " + selected.length);
+        return;
+      }
+      const zip = await foundry.applications.api.DialogV2.prompt({
+        window: { title: "Импорт шаблонов" },
+        content:
+          '<p>Выберите ZIP до 768 МБ, сохранённый в другом мире через «Шаблоны → Экспорт».</p><input name="zip" type="file" accept=".zip" required>',
+        render: (_, dialog) => {
+          dialog.element.querySelector('[name="zip"]').accept = ".zip";
+        },
+        ok: {
+          label: "Проверить ZIP",
+          callback: (_, b) => b.form.elements.zip.files[0],
+        },
+        rejectClose: false,
+      });
+      if (!zip) return;
+      const current = this.entries;
+      show("Проверка ZIP…");
+      const { additions, files, skipped } = await readTemplates(
+        zip,
+        current,
+        progress("Проверка"),
+      );
+      if (!additions.length)
+        return ui.notifications.info(
+          "Все шаблоны из архива уже есть в этом мире.",
+        );
+      const selected = await chooseTemplates(additions, true, skipped);
+      if (!selected?.length || !this.ed.root.isConnected) return;
+      const fresh = await installTemplates(selected, files, progress("Импорт"));
+      if (JSON.stringify(current) !== JSON.stringify(this.entries))
+        throw Error("Список шаблонов изменился. Повторите импорт.");
+      await this.write([...fresh, ...current]);
+      ui.notifications.info("Добавлено шаблонов • " + fresh.length);
+    } finally {
+      if (hint.textContent === status) hint.textContent = previous;
+    }
+  }
   async action(key) {
     const [, action, id] = key.split("-");
+    if (action === "export" || action === "import")
+      return this.transfer(action);
     const entry = this.entries.find((t) => t.id === id);
     if (!entry) return this.draw();
     const ed = this.ed;

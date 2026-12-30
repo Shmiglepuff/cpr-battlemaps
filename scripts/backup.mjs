@@ -43,7 +43,7 @@ async function readFile(file) {
 }
 // Store JPEG, PNG and WebP without recompressing. All offsets are relative
 // to this ZIP, never copied from another archive.
-function writer() {
+export function writer() {
   const pieces = [],
     central = [];
   let offset = 0,

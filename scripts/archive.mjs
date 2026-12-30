@@ -20,9 +20,10 @@ function validate(ok, msg = "Повреждённый или неподдерж�
   if (!ok) throw Error(msg);
 }
 export async function* unpack(file, backup = false) {
+  const templates = backup === "templates";
   validate(
     file.size >= 22 && file.size <= (backup ? 768 : 384) * MB,
-    backup ? "Выберите резервную копию до 768 МБ." : "Выберите ZIP до 384 МБ.",
+    backup ? "Выберите ZIP до 768 МБ." : "Выберите ZIP до 384 МБ.",
   );
   const arr = new Uint8Array(await file.arrayBuffer()),
     v = new DataView(arr.buffer);
@@ -54,7 +55,13 @@ export async function* unpack(file, backup = false) {
     p += 46 + n + u16(p + 30) + u16(p + 32);
     validate(p <= e);
     const ext = name.split(".").pop().toLowerCase();
-    if (backup) {
+    if (templates) {
+      validate(
+        name === "volt-templates.json" ||
+          /^images\/[0-9]+\.(png|jpe?g|webp)$/.test(name),
+        "Выберите ZIP из раздела «Шаблоны → Экспорт».",
+      );
+    } else if (backup) {
       validate(
         safePath(name) || name === "volt-backup.json",
         "Недопустимый путь в резервной копии.",
@@ -121,17 +128,7 @@ export async function* unpack(file, backup = false) {
       };
       continue;
     }
-    const head = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-    validate(
-      size >= 12 &&
-        (ext === "png"
-          ? head.getUint32(0) === 0x89504e47 && head.getUint32(4) === 0x0d0a1a0a
-          : ext === "webp"
-            ? head.getUint32(0) === 0x52494646 &&
-              head.getUint32(8) === 0x57454250
-            : head.getUint16(0) === 0xffd8),
-      "Файл не соответствует типу изображения.",
-    );
+    validateImage(raw, ext);
     const stem =
       name
         .split("/")
@@ -150,6 +147,18 @@ export async function* unpack(file, backup = false) {
       count: accepted.length,
     };
   }
+}
+export function validateImage(raw, ext) {
+  const head = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  validate(
+    raw.length >= 12 &&
+      (ext === "png"
+        ? head.getUint32(0) === 0x89504e47 && head.getUint32(4) === 0x0d0a1a0a
+        : ext === "webp"
+          ? head.getUint32(0) === 0x52494646 && head.getUint32(8) === 0x57454250
+          : head.getUint16(0) === 0xffd8),
+    "Файл не соответствует типу изображения.",
+  );
 }
 export const folder = () => "worlds/" + game.world.id + "/volt-maps";
 export function safePath(path) {
