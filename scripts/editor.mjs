@@ -1,4 +1,13 @@
-import { BASE, ID, props, floors, blank, club } from "./plan.mjs";
+import { BASE, CELL, ID, props, floors, blank, club } from "./plan.mjs";
+import {
+  arrange,
+  copies,
+  envelope,
+  isFurnishing,
+  moveFrom,
+  offset,
+  turn,
+} from "./selection.mjs";
 import {
   getPlan,
   publish,
@@ -23,7 +32,12 @@ const tools = {
   select: [
     "Выбор",
     "arrow-pointer",
-    "Перетащите объект. Ctrl + щелчок выбирает предмет под ним. Shift или ПКМ двигает вид.",
+    "Рамка (M) выделяет предметы. Shift + щелчок меняет состав группы. Ctrl + щелчок выбирает предмет под другим. ПКМ двигает карту.",
+  ],
+  frame: [
+    "Рамка",
+    "vector-square",
+    "Обведите предметы целиком. Стены, свет, лестницы и вход останутся на месте. Esc отменяет выделение.",
   ],
   room: [
     "Комната",
@@ -63,6 +77,42 @@ const tools = {
     "Нажмите на объект для удаления. Ctrl+Z отменяет действие.",
   ],
 };
+function alignButton(axis, mode, label) {
+  const pos = { start: 3, center: 12, end: 21, spread: 12 }[mode];
+  const bar = (width) =>
+    pos - (mode === "center" ? width / 2 : mode === "end" ? width : 0);
+  const shape =
+    mode === "spread"
+      ? '<path d="M3 4v16M21 4v16" stroke="currentColor" stroke-width="1.5"/><path d="M6 7h3v10H6zm5 0h2v10h-2zm4 0h3v10h-3z"/>'
+      : `<path d="M${pos} 2v20" stroke="currentColor" stroke-width="1.5"/><rect x="${bar(16)}" y="6" width="16" height="4" rx="1"/><rect x="${bar(10)}" y="14" width="10" height="4" rx="1"/>`;
+  return `<button type="button" data-b="align-${axis}-${mode}" title="${label}" aria-label="${label}"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><g transform="rotate(${axis === "y" ? 90 : 0} 12 12)">${shape}</g></svg></button>`;
+}
+function groupPanel(count) {
+  return `<div class="vb-group">
+    <h3>Выбрано предметов <span>${count}</span></h3>
+    <p>Тяните за любой выделенный предмет. Shift + щелчок добавляет или убирает его.</p>
+    <div class="vb-edit">${btn("rotate", "На 90°", "rotate")}${btn("duplicate", "Дубль", "clone")}${btn("remove", "Убрать", "trash")}</div>
+    ${btn("copy", "В буфер • Ctrl+C", "copy")}
+    <div class="vb-label">Выровнять</div>
+    <div class="vb-align">
+      ${alignButton("x", "start", "По левому краю")}
+      ${alignButton("x", "center", "По общей вертикали")}
+      ${alignButton("x", "end", "По правому краю")}
+      ${alignButton("y", "start", "По верхнему краю")}
+      ${alignButton("y", "center", "По общей горизонтали")}
+      ${alignButton("y", "end", "По нижнему краю")}
+    </div>
+    ${
+      count >= 3
+        ? `<div class="vb-label">Равные интервалы</div><div class="vb-align vb-gaps">
+      ${alignButton("x", "spread", "Распределить по горизонтали")}
+      ${alignButton("y", "spread", "Распределить по вертикали")}
+    </div>`
+        : ""
+    }
+    <p class="vb-keys"><kbd>↑ ↓ ← →</kbd> Сдвинуть<br><kbd>Alt</kbd> + стрелка на 1 пиксель</p>
+  </div>`;
+}
 const ask = (title, content, ok, read) =>
   DialogV2.prompt({
     window: { title },
@@ -106,6 +156,24 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
   get floor() {
     return this.plan.levels[this.index];
   }
+  selection = [];
+  // Single-object inspectors and replacements must never edit just one member.
+  get selected() {
+    return this.selection.length === 1 ? this.selection[0] : null;
+  }
+  set selected(o) {
+    this.selection = o ? [o] : [];
+  }
+  toggleItem(o) {
+    if (!isFurnishing(o)) return;
+    const set = new Set(this.selection.filter(isFurnishing));
+    if (set.has(o)) set.delete(o);
+    else set.add(o);
+    this.selection = this.floor.items.filter((v) => set.has(v));
+    this.tool = "select";
+    this.panel();
+    this.board.paint();
+  }
   get keyStore() {
     return ID + "." + game.world.id + "." + game.user.id;
   }
@@ -114,6 +182,13 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
   }
   snapshot() {
     return JSON.stringify(this.plan);
+  }
+  checkpoint() {
+    return {
+      plan: this.snapshot(),
+      index: this.index,
+      selection: this.selection.map((o) => this.floor.items.indexOf(o)),
+    };
   }
   _onRender(ctx, opts) {
     super._onRender(ctx, opts);
@@ -125,6 +200,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     this.radius = 8;
     this.step = 0;
     this.q("[data-tools]").innerHTML = Object.entries(tools)
+      .filter(([k]) => k !== "frame")
       .map(([k, [n, i]]) => btn("tool-" + k, n, i))
       .join("");
     this.q("[data-floor]").innerHTML = Object.entries(floors)
@@ -141,11 +217,13 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       .join("");
     this.root.onclick = (e) => {
       const b = e.target.closest("[data-b]");
-      if (b)
+      if (b) {
         this.handle(b.dataset.b).catch((err) => {
           console.error(err);
           ui.notifications.error(err.message);
         });
+        if (!b.isConnected) this.board.el.focus({ preventScroll: true });
+      }
     };
     this.root.onchange = (e) => this.input(e.target);
     this.root.onkeydown = (e) => {
@@ -155,18 +233,53 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         this.handle("preview");
         return;
       }
-      if (e.target.matches("input,select")) return;
+      if (e.target.matches("input,select,textarea,[contenteditable]")) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const arrow = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+      }[e.code];
+      if (
+        arrow &&
+        !ctrl &&
+        !this.board.preview &&
+        this.selection.length &&
+        !this.selected?.unit &&
+        !this.board.drag &&
+        !this.busy
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.altKey ? 1 : e.shiftKey ? CELL : this.step || 4;
+        this.nudge(arrow[0] * step, arrow[1] * step);
+        return;
+      }
       const k = e.code,
-        cmd = {
-          Delete: "remove",
-          Backspace: "remove",
-          KeyR: "rotate",
-          KeyV: "tool-select",
-          KeyD: e.ctrlKey ? "duplicate" : "tool-door",
-          KeyW: "tool-wall",
-          KeyZ: e.ctrlKey ? "undo" : "",
-          KeyY: e.ctrlKey ? "redo" : "",
-        }[k];
+        cmd = ctrl
+          ? {
+              KeyD: "duplicate",
+              KeyC: "copy",
+              KeyV: "paste",
+              KeyZ: e.shiftKey ? "redo" : "undo",
+              KeyY: "redo",
+            }[k]
+          : {
+              Delete: "remove",
+              Backspace: "remove",
+              KeyR: "rotate",
+              KeyV: "tool-select",
+              KeyM: "tool-frame",
+              KeyD: "tool-door",
+              KeyW: "tool-wall",
+              Escape:
+                this.board.drag ||
+                this.selection.length ||
+                this.tool !== "select"
+                  ? "cancel"
+                  : "",
+            }[k];
       if (cmd) {
         e.preventDefault();
         e.stopPropagation();
@@ -182,7 +295,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         e.dataTransfer.setData("text/plain", this.board.key);
         e.dataTransfer.effectAllowed = "copy";
       };
-      node.ondragend = () => (this.board.key = null);
+      node.ondragend = () => this.board.endDrop();
     }
     let state;
     try {
@@ -212,6 +325,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     this.index = 0;
     this.undo = [];
     this.redo = [];
+    this.clipboard = null;
     this.tool = "select";
     this.selected = null;
     this.board.reset();
@@ -229,20 +343,30 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     }
   }
   commit(before) {
+    if (this.snapshot() === before.plan) {
+      this.refresh();
+      return;
+    }
     this.undo.push(before);
     if (this.undo.length > 60) this.undo.shift();
     this.redo = [];
     this.refresh();
   }
   change(fn) {
-    const before = this.snapshot();
+    const before = this.checkpoint();
     fn();
     this.commit(before);
   }
+  nudge(dx, dy) {
+    const items = this.selection;
+    const d = offset(envelope(items), this.board.w, this.board.h, dx, dy);
+    if (d.x || d.y) this.change(() => moveFrom(items, items, d));
+  }
   remove() {
-    if (!this.selected || this.selected.unit) return;
+    if (!this.selection.length || this.selected?.unit) return;
     this.change(() => {
-      this.floor.items = this.floor.items.filter((v) => v !== this.selected);
+      const set = new Set(this.selection);
+      this.floor.items = this.floor.items.filter((v) => !set.has(v));
       this.selected = null;
     });
   }
@@ -255,6 +379,9 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         .join("");
     this.q("[data-levels]").innerHTML = this.plan.levels
       .map((l, i) => btn("level-" + i, l.name, "", i === this.index))
+      .join("");
+    this.q("[data-story]").innerHTML = this.plan.levels
+      .map((l, i) => option(i, l.name, i === this.index))
       .join("");
     this.q("[data-size]").textContent =
       `${this.plan.cols} × ${this.plan.rows}  /  клетка 2 м`;
@@ -286,11 +413,16 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     if (this.library.target && o !== this.library.target)
       this.library.stopReplace();
     const focus = o?.name || tools[o?.type]?.[0] || name;
-    this.q("[data-inspect]").innerHTML =
-      `<h3>${esc(focus)}</h3><p>${esc(o?.unit ? "Смена планировки обновит перегородки санузла." : tools[key]?.[2] || "Щёлкните по карте. В режиме «Выбор» предмет можно передвинуть.")}</p>` +
+    const group = this.selection.length > 1;
+    this.q('[data-b="paste"]').hidden = !this.clipboard;
+    this.q("[data-clip-count]").textContent =
+      this.clipboard?.items.length ?? "";
+    const details =
+      `<h3>${esc(focus)}</h3><p>${esc(o?.unit ? "Смена планировки обновит перегородки санузла." : tools[key]?.[2] || "Наведите на карту и нажмите R для поворота. Щелчок ставит предмет, Esc завершает расстановку.")}</p>` +
       (o && !o.unit
-        ? `<div class="vb-edit">${o.key ? btn("rotate", "Повернуть", "rotate") : ""}${btn("duplicate", "Копия", "copy")}${btn("remove", "Убрать", "trash")}</div>`
+        ? `<div class="vb-edit">${o.key ? btn("rotate", "На 90°", "rotate") : ""}${o.key === "entry" ? "" : btn("duplicate", "Дубль", "clone")}${btn("remove", "Убрать", "trash")}</div>`
         : "") +
+      (isFurnishing(o) ? btn("copy", "В буфер • Ctrl+C", "copy") : "") +
       (o?.src && !o.unit
         ? '<div class="vb-edit">' +
           btn("front", "Поверх", "angles-up") +
@@ -337,6 +469,11 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
             'min="1" max="40"',
           )
         : "") +
+      (isFurnishing(o) && key === "select"
+        ? '<p class="vb-keys"><kbd>↑ ↓ ← →</kbd> Сдвинуть<br><kbd>Alt</kbd> + стрелка на 1 пиксель</p>'
+        : "");
+    this.q("[data-inspect]").innerHTML =
+      (group ? groupPanel(this.selection.length) : details) +
       '<label>Привязка<select data-field="step">' +
       [
         [0, "Авто · по объекту"],
@@ -357,6 +494,10 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         "text",
         'maxlength="32"',
       );
+    const frame = this.q('[data-b="tool-frame"]');
+    frame.classList.toggle("on", key === "frame");
+    frame.setAttribute("aria-pressed", String(key === "frame"));
+    this.root.dataset.tool = key;
     for (const b of this.root.querySelectorAll("[data-results] button"))
       b.classList.toggle(
         "on",
@@ -376,6 +517,11 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       );
   }
   input(t) {
+    if (t.hasAttribute("data-story")) {
+      this.handle("level-" + t.value);
+      this.board.el.focus({ preventScroll: true });
+      return;
+    }
     if (this.board.preview) {
       if (t.hasAttribute("data-pov"))
         this.board.preview.observer.select(t.value);
@@ -397,8 +543,10 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         !o.unit &&
         k === "angle" &&
         Number.isFinite(t.valueAsNumber)
-      )
+      ) {
         o.rotation = ((Math.round(t.valueAsNumber) % 360) + 360) % 360;
+        this.board.clamp(o);
+      }
       if (k === "pin") this.plan.pin = t.value;
       if (k === "name") this.plan.name = t.value.trim() || this.plan.name;
       if (k === "level") this.floor.name = t.value.trim() || this.floor.name;
@@ -480,13 +628,14 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
   }
   syncView() {
     const b = this.board;
+    this.q("[data-story]").value = this.index;
     this.q('[data-b="grid"]').classList.toggle("on", b.preview?.grid ?? b.grid);
     for (const node of this.root.querySelectorAll("[data-levels] button"))
       node.classList.toggle("on", node.dataset.b === "level-" + this.index);
   }
   async handle(key) {
     if (!game.user.isGM || this.busy) return;
-    const [kind, v] = key.split("-"),
+    const [kind, v, mode] = key.split("-"),
       a = this.selected,
       b = this.board;
     if (key === "preview") return this.togglePreview();
@@ -503,12 +652,23 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       }
       if (!["plus", "minus", "fit"].includes(key)) return;
     }
+    if (key === "cancel") {
+      if (b.drag) return b.cancel();
+      return this.handle("tool-select");
+    }
+    if (b.drag && !b.preview) return;
     if (kind === "prop" && v === "entry" && this.index !== 0)
       return ui.notifications.info("Выберите первый этаж для входа группы.");
     if (kind === "tool" || kind === "prop") {
       this.selected = null;
-      this.tool = kind === "tool" ? v : "prop";
+      this.tool =
+        kind === "prop"
+          ? "prop"
+          : v === "frame" && this.tool === "frame"
+            ? "select"
+            : v;
       this.key = v;
+      b.angle = 0;
       b.cancel();
       this.panel();
       return;
@@ -518,7 +678,8 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       this.panel();
       if (a && ["room", "floor"].includes(a.type))
         this.change(() => (a.base = v));
-      else if (!this.floor.bg && !a) this.change(() => (this.floor.base = v));
+      else if (!this.floor.bg && !this.selection.length)
+        this.change(() => (this.floor.base = v));
       return;
     }
     if (kind === "level") {
@@ -531,6 +692,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     if (key === "add") {
       if (this.plan.levels.length >= 8)
         return ui.notifications.warn("До восьми этажей.");
+      b.cancel();
       this.change(() => {
         this.index = this.plan.levels.length;
         this.selected = null;
@@ -557,6 +719,11 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       return;
     }
     if (a?.unit && ["duplicate", "rotate"].includes(key)) return;
+    if (key === "rotate" && this.tool === "prop" && (!a || !b.ghost.hidden)) {
+      b.angle = (b.angle + 90) % 360;
+      if (b.hover) b.showProp(b.hover);
+      return;
+    }
     if (
       (key === "front" || key === "back") &&
       a?.src &&
@@ -577,28 +744,67 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       this.remove();
       return;
     }
+    if (key === "copy") {
+      if (!this.selection.length || !this.selection.every(isFurnishing)) return;
+      this.clipboard = {
+        level: this.index,
+        items: structuredClone(this.selection),
+      };
+      this.panel();
+      return;
+    }
+    if (key === "paste" && !this.clipboard) return;
     if (key === "duplicate" && a?.key === "entry")
       return ui.notifications.info("Можно задать одну точку входа на этаже.");
-    if (key === "duplicate" && a) {
+    if ((key === "duplicate" && this.selection.length) || key === "paste") {
+      const clip = key === "paste" ? this.clipboard : null;
       this.change(() => {
-        const obj = { ...a, x: a.x + 32, y: a.y + 32 };
-        b.clamp(obj);
-        this.floor.items.push(obj);
-        this.selected = obj;
+        this.selection = copies(
+          clip?.items || this.selection,
+          b.w,
+          b.h,
+          !!clip && clip.level !== this.index,
+        );
+        this.floor.items.push(...this.selection);
+        this.tool = "select";
+        b.hideProp();
       });
       return;
     }
-    if (key === "rotate" && a?.key) {
-      this.change(() => (a.rotation = (a.rotation + 90) % 360));
+    if (kind === "align" && this.selection.length > 1) {
+      this.change(() => {
+        if (!arrange(this.selection, v, mode))
+          ui.notifications.info(
+            "Для равных интервалов раздвиньте крайние предметы.",
+          );
+      });
+      return;
+    }
+    if (key === "rotate" && (a?.key || this.selection.length > 1)) {
+      this.change(() => {
+        if (a) {
+          a.rotation = ((a.rotation || 0) + 90) % 360;
+          b.clamp(a);
+        } else if (!turn(this.selection, b.w, b.h)) {
+          ui.notifications.warn(
+            "После поворота группа не поместится на карте.",
+          );
+        }
+      });
       return;
     }
     if (key === "undo" || key === "redo") {
       const from = this[key];
       if (!from.length) return;
-      this[key === "undo" ? "redo" : "undo"].push(this.snapshot());
-      this.plan = JSON.parse(from.pop());
-      this.index = Math.min(this.index, this.plan.levels.length - 1);
-      this.selected = null;
+      this[key === "undo" ? "redo" : "undo"].push(this.checkpoint());
+      const state = from.pop();
+      this.plan = JSON.parse(state.plan);
+      this.index = state.index;
+      this.selection = state.selection
+        .map((i) => this.floor.items[i])
+        .filter(Boolean);
+      if (this.selection.length > 1) this.tool = "select";
+      b.cancel();
       this.refresh();
       return;
     }

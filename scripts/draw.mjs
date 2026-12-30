@@ -9,9 +9,52 @@ import {
   item,
 } from "./plan.mjs";
 import { paintFloor, paintSight } from "./vision.mjs";
+import {
+  enclosed,
+  envelope,
+  isFurnishing,
+  moveFrom,
+  offset,
+} from "./selection.mjs";
 const cyan = "#5bf3ef",
   red = "#ff4463";
 const images = new Map();
+const metres = (pixels) =>
+  String(Math.round((pixels * 20) / CELL) / 10).replace(".", ",");
+const dimensions = ({ w, h }) =>
+  w && h ? `${metres(w)} × ${metres(h)} м` : `${metres(w + h)} м`;
+
+function badge(g, box, text, color, s, board) {
+  g.save();
+  g.scale(1 / s, 1 / s);
+  g.font = '600 12px "Segoe UI", sans-serif';
+  const width = Math.ceil(g.measureText(text).width) + 16;
+  const x = Math.round(
+    Math.max(
+      2,
+      -board.left + 2,
+      Math.min(
+        box.x * s,
+        board.w * s - width - 2,
+        board.el.clientWidth - board.left - width - 2,
+      ),
+    ),
+  );
+  const y = Math.round(
+    Math.max(
+      2,
+      -board.top + 2,
+      Math.min(box.y * s - 26, board.el.clientHeight - board.top - 24),
+    ),
+  );
+  g.fillStyle = color;
+  g.beginPath();
+  g.roundRect(x, y, width, 21, 3);
+  g.fill();
+  g.fillStyle = "#090e18";
+  g.fillText(text, x + 8, y + 15);
+  g.restore();
+}
 // Keep the full cell for spawning. Only the editor marker scales with the view.
 function entryMarker(o, scale) {
   const size = Math.min(
@@ -25,6 +68,8 @@ export class Board {
     this.ui = editor;
     this.el = el;
     this.c = el.querySelector("canvas");
+    this.ghost = el.querySelector("[data-ghost]");
+    this.angle = 0;
     this.ob = new ResizeObserver(() => this.paint());
     this.ob.observe(el);
     this.grid = true;
@@ -39,6 +84,7 @@ export class Board {
     el.onpointermove = (e) => this.move(e);
     el.onpointerup = (e) => this.up(e);
     el.onpointercancel = () => this.cancel();
+    el.onpointerleave = el.ondragleave = () => this.hideProp();
     el.ondragover = (e) => {
       if (this.preview) {
         e.preventDefault();
@@ -48,6 +94,7 @@ export class Board {
       if (this.key) {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
+        this.showProp(e);
       }
     };
     el.ondrop = (e) => {
@@ -59,14 +106,13 @@ export class Board {
       if (!this.key) return;
       e.preventDefault();
       e.stopPropagation();
-      const p = this.point(e, true, this.key),
-        a = this.ui,
+      const a = this.ui,
         key = this.key;
-      this.key = null;
+      const obj = this.placement(e);
+      this.endDrop();
       if (a.index && key === "entry")
         return ui.notifications.warn("Точка входа задаётся на первом этаже.");
-      const obj = prop(key, p.x, p.y);
-      this.clamp(obj);
+      this.el.focus({ preventScroll: true });
       a.change(() => {
         if (key === "entry")
           a.floor.items = a.floor.items.filter((v) => v.key !== "entry");
@@ -76,11 +122,46 @@ export class Board {
       });
     };
   }
+  placement(e) {
+    const key = this.key || this.ui.key;
+    const p = this.point(e, true, key);
+    const o = prop(key, p.x, p.y);
+    if (!this.key) o.rotation = this.angle;
+    this.clamp(o);
+    return o;
+  }
+  // This layer follows the pointer without redrawing the entire floor.
+  showProp(e) {
+    const o = this.placement(e);
+    if (o.key === "entry" && this.ui.index) return this.hideProp();
+    this.hover = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
+    const img = this.ghost,
+      s = this.scale;
+    const src = o.src || BASE + o.key + ".svg";
+    if (img.getAttribute("src") !== src) img.src = src;
+    const marker = o.key === "entry" ? entryMarker(o, s).size : 0;
+    img.style.width = (marker || o.w) * s + "px";
+    img.style.height = (marker || o.h) * s + "px";
+    img.style.left = this.left + (o.x + o.w / 2) * s + "px";
+    img.style.top = this.top + (o.y + o.h / 2) * s + "px";
+    img.style.transform = `translate(-50%, -50%) rotate(${o.rotation}deg)`;
+    img.hidden = false;
+  }
+  hideProp() {
+    this.hover = null;
+    this.ghost.hidden = true;
+  }
+  endDrop() {
+    this.key = null;
+    this.hideProp();
+  }
   reset() {
+    this.hideProp();
     this.zoom = 1;
     this.dx = 0;
     this.dy = 0;
     this.drag = null;
+    this.measure = null;
     this.paint();
   }
   zoomBy(f, e) {
@@ -108,6 +189,8 @@ export class Board {
     };
   }
   down(e) {
+    if (this.drag || this.ui.busy) return;
+    this.hideProp();
     this.el.focus();
     e.preventDefault();
     this.el.setPointerCapture(e.pointerId);
@@ -125,64 +208,49 @@ export class Board {
     if (this.preview || e.button || e.shiftKey) {
       this.drag = {
         pan: true,
-        click: this.preview && !e.button && [e.clientX, e.clientY],
+        click: !e.button && [e.clientX, e.clientY],
         jump: e.shiftKey,
         x: e.clientX - this.dx,
         y: e.clientY - this.dy,
       };
       return;
     }
+    if (t === "frame") {
+      this.drag = { frame: true, origin: p, matches: [] };
+      return;
+    }
     if (t === "select" || t === "erase") {
-      const items = a.floor.items;
-      const hits = items
-        .filter((v) => {
-          if (v.key === "entry") {
-            const { cx, cy, size } = entryMarker(v, this.scale);
-            return Math.hypot(p.x - cx, p.y - cy) <= size / 2 + 3 / this.scale;
-          }
-          return contains(
-            v,
-            p.x,
-            p.y,
-            v.src && !v.unit ? Math.min(4, 2 / this.scale) : 9,
-          );
-        })
-        .reverse();
-      const priority = (v) =>
-        v.unit
-          ? 3
-          : ["rain", "room", "floor"].includes(v.type)
-            ? 4
-            : v.type === "block"
-              ? 2
-              : v.type === "prop" && !v.baked
-                ? 0
-                : 1;
-      hits.sort((x, y) => priority(x) - priority(y));
+      const hits = this.hits(p);
       const i = e.ctrlKey && t === "select" ? hits.indexOf(a.selected) + 1 : 0;
       const obj = hits[i] || hits[0];
-      a.selected = obj;
+      if (t === "erase" || e.ctrlKey || !a.selection.includes(obj))
+        a.selected = obj;
       if (obj && t === "erase") {
         a.remove();
         return;
       }
-      if (obj && !obj.unit)
+      if (obj && !obj.unit) {
+        const group = a.selection.length > 1;
+        const target = group ? a.selection.find((v) => v.src) || obj : obj;
         this.drag = {
-          obj,
-          origin: this.point(e, true, obj),
-          start: { ...obj },
-          before: a.snapshot(),
+          target,
+          origin: this.point(e),
+          starts: a.selection.map(({ x, y }) => ({ x, y })),
+          box: envelope(a.selection),
+          before: a.checkpoint(),
         };
+      }
       a.panel();
       this.paint();
       return;
     }
     if (t === "prop" || t === "light") {
+      if (t === "prop" && a.key === "entry" && a.index)
+        return ui.notifications.warn("Точка входа задаётся на первом этаже.");
       const obj =
         t === "prop"
-          ? prop(a.key, o.x, o.y)
+          ? this.placement(e)
           : item("light", o.x, o.y, 0, 0, { color: a.color, radius: a.radius });
-      this.clamp(obj);
       a.change(() => {
         if (obj.key === "entry")
           a.floor.items = a.floor.items.filter((v) => v.key !== "entry");
@@ -193,16 +261,49 @@ export class Board {
     }
     this.drag = { origin: o, tool: t };
   }
+  hits(p) {
+    const hits = this.ui.floor.items
+      .filter((v) => {
+        if (v.key === "entry") {
+          const { cx, cy, size } = entryMarker(v, this.scale);
+          return Math.hypot(p.x - cx, p.y - cy) <= size / 2 + 3 / this.scale;
+        }
+        return contains(
+          v,
+          p.x,
+          p.y,
+          v.src && !v.unit ? Math.min(4, 2 / this.scale) : 9,
+        );
+      })
+      .reverse();
+    const priority = (v) =>
+      v.unit
+        ? 3
+        : ["rain", "room", "floor"].includes(v.type)
+          ? 4
+          : v.type === "block"
+            ? 2
+            : v.type === "prop" && !v.baked
+              ? 0
+              : 1;
+    return hits.sort((x, y) => priority(x) - priority(y));
+  }
   clamp(v) {
-    if (v.src && !v.unit && (v.w > this.w || v.h > this.h)) {
-      const k = Math.min(this.w / v.w, this.h / v.h);
+    let box = selectionBounds(v);
+    if (v.src && !v.unit && (box.w > this.w || box.h > this.h)) {
+      const k = Math.min(this.w / box.w, this.h / box.h);
       v.x += (v.w * (1 - k)) / 2;
       v.y += (v.h * (1 - k)) / 2;
       v.w = Math.max(1, Math.floor(v.w * k));
       v.h = Math.max(1, Math.floor(v.h * k));
+      box = selectionBounds(v);
     }
-    v.x = Math.round(Math.max(0, -v.w, Math.min(v.x, this.w, this.w - v.w)));
-    v.y = Math.round(Math.max(0, -v.h, Math.min(v.y, this.h, this.h - v.h)));
+    v.x = Math.round(
+      v.x + Math.max(-box.x, Math.min(0, this.w - box.x - box.w)),
+    );
+    v.y = Math.round(
+      v.y + Math.max(-box.y, Math.min(0, this.h - box.y - box.h)),
+    );
   }
   move(e) {
     if (this.preview) {
@@ -218,18 +319,23 @@ export class Board {
         return;
       }
     }
-    const p = this.point(e, true, this.drag?.obj),
-      d = this.drag,
-      a = this.ui;
+    const d = this.drag,
+      a = this.ui,
+      pos = this.point(e),
+      p = d?.tool ? this.point(e, true) : pos;
     a.q("[data-pos]").textContent =
-      `${Math.floor(p.x / CELL) + 1} · ${Math.floor(p.y / CELL) + 1}`;
-    if (!d) return;
+      `${Math.min(a.plan.cols, Math.floor(pos.x / CELL) + 1)} · ${Math.min(a.plan.rows, Math.floor(pos.y / CELL) + 1)}`;
+    if (!d) {
+      if (a.tool === "prop" && !e.buttons) this.showProp(e);
+      return;
+    }
     if (d.pan) {
       if (
         d.click &&
         Math.hypot(e.clientX - d.click[0], e.clientY - d.click[1]) > 4
       )
         d.click = null;
+      if (d.click) return;
       this.dx = e.clientX - d.x;
       this.dy = e.clientY - d.y;
       this.paint();
@@ -237,9 +343,19 @@ export class Board {
     }
     const dx = p.x - d.origin.x,
       dy = p.y - d.origin.y;
-    if (d.obj) {
-      Object.assign(d.obj, { x: d.start.x + dx, y: d.start.y + dy });
-      this.clamp(d.obj);
+    if (d.frame) {
+      d.area = bounds(item("frame", d.origin.x, d.origin.y, dx, dy));
+      d.matches = enclosed(a.floor.items, d.area);
+    } else if (d.target) {
+      const step = e.altKey ? 1 : a.step || (d.target.src ? 4 : CELL / 2);
+      const delta = offset(
+        d.box,
+        this.w,
+        this.h,
+        Math.round(dx / step) * step,
+        Math.round(dy / step) * step,
+      );
+      moveFrom(a.selection, d.starts, delta);
     } else {
       const line = d.tool === "wall" || d.tool === "door";
       const rect = bounds(
@@ -267,12 +383,22 @@ export class Board {
     this.move(e);
     this.drag = null;
     if (d.observer) return;
-    if (d.obj) {
-      if (a.snapshot() !== d.before) a.commit(d.before);
+    if (d.frame) {
+      a.selection = d.matches;
+      a.tool = "select";
+      a.panel();
+      this.paint();
+      return;
+    }
+    if (d.target) {
+      if (a.snapshot() !== d.before.plan) a.commit(d.before);
       return;
     }
     if (d.pan) {
-      if (d.click) this.preview?.observer.move(this.point(e), d.jump);
+      if (d.click && this.preview)
+        this.preview.observer.move(this.point(e), d.jump);
+      else if (d.click && a.tool === "select")
+        a.toggleItem(this.hits(this.point(e)).find(isFurnishing));
       return;
     }
     const o = d.tmp;
@@ -295,7 +421,9 @@ export class Board {
     });
   }
   cancel() {
-    if (this.drag?.obj) Object.assign(this.drag.obj, this.drag.start);
+    this.hideProp();
+    if (this.drag?.target)
+      moveFrom(this.ui.selection, this.drag.starts, { x: 0, y: 0 });
     this.drag = null;
     this.measure = null;
     this.paint();
@@ -480,7 +608,12 @@ export class Board {
         g.stroke();
       }
     }
-    if (!this.preview && a.selected && a.selected !== entry) {
+    if (
+      !this.preview &&
+      a.selected &&
+      a.selected !== entry &&
+      !this.drag?.frame
+    ) {
       const o = a.selected;
       let { x, y, w, h } = selectionBounds(o);
       if (o.unit) {
@@ -491,7 +624,40 @@ export class Board {
       }
       rect({ x: x - 6, y: y - 6, w: w + 12, h: h + 12 }, "#fff153");
     }
-    if (curr && curr.type !== "ruler") rect(curr, cyan, true);
+    if (!this.preview && (this.drag?.frame || a.selection.length > 1)) {
+      const picking = this.drag?.frame;
+      const items = picking ? this.drag.matches : a.selection;
+      const box = picking ? this.drag.area : envelope(items);
+      if (box) {
+        const color = picking ? cyan : "#fff153";
+        const pad = picking ? 0 : 5 / s;
+        g.save();
+        g.shadowColor = "#070b11";
+        g.shadowBlur = 3;
+        for (const o of items) rect(selectionBounds(o), "#fff153");
+        if (!picking) g.setLineDash([6 / s, 4 / s]);
+        const frame = {
+          x: box.x - pad,
+          y: box.y - pad,
+          w: box.w + 2 * pad,
+          h: box.h + 2 * pad,
+        };
+        rect(frame, color, !!picking);
+        g.restore();
+        badge(
+          g,
+          frame,
+          `${items.length} шт.   ·   ${dimensions(box)}`,
+          color,
+          s,
+          this,
+        );
+      }
+    }
+    if (curr && curr.type !== "ruler") {
+      rect(curr, cyan, true);
+      badge(g, curr, dimensions(curr), cyan, s, this);
+    }
     const ruler = this.preview
       ? null
       : curr?.type === "ruler"
@@ -512,6 +678,7 @@ export class Board {
     }
     if (frame) paintSight(g, this, frame);
     g.restore();
+    if (this.hover && !this.preview) this.showProp(this.hover);
     a.q('[data-b="fit"]').textContent = Math.round(this.zoom * 100) + "%";
   }
 }

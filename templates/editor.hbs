@@ -27,24 +27,31 @@
  <section class="vb-work">
   <div class="vb-controls">
    <strong class="vb-peek-only" data-preview-name></strong>
-   <div data-levels></div><button data-b="add" title="Добавить этаж"><i class="fa-solid fa-plus"></i></button>
+   <div data-levels></div>
+   <select data-story aria-label="Перейти на этаж"></select>
+   <button data-b="add" title="Добавить этаж" aria-label="Добавить этаж"><i class="fa-solid fa-plus"></i></button>
    <div class="vb-spacer"></div>
    <button type="button" class="vb-peek-only" hidden data-b="povhome" title="Сбросить пробный путь и вернуться к исходному положению" aria-label="Сбросить пробное перемещение"><i class="fa-solid fa-location-crosshairs"></i><span>К токену</span></button>
    <div class="vb-peek-only vb-pov">
     <label><i class="fa-solid fa-user" aria-hidden="true"></i><select data-pov aria-label="Персонаж"></select></label>
     <button type="button" data-b="povrefresh" title="Обновить обзор и туман войны" aria-label="Обновить обзор"><i class="fa-solid fa-rotate-right"></i></button>
    </div>
+   <button type="button" data-b="tool-frame" title="Выделить предметы рамкой • M" aria-label="Выделить предметы рамкой" aria-pressed="false" aria-keyshortcuts="M"><i class="fa-solid fa-vector-square"></i><span>Рамка</span></button>
    <button data-b="undo" title="Отменить • Ctrl+Z"><i class="fa-solid fa-rotate-left"></i></button>
    <button data-b="redo" title="Повторить • Ctrl+Y"><i class="fa-solid fa-rotate-right"></i></button>
    <button data-b="grid" title="Сетка"><i class="fa-solid fa-border-all"></i></button>
    <button data-b="overlay" title="Разметка стен и проходов"><i class="fa-solid fa-draw-polygon"></i></button>
    <button type="button" data-b="preview" title="Посмотреть карту без маркеров или глазами персонажа" aria-pressed="false"><i class="fa-solid fa-eye"></i><span>Вид игрока</span></button>
   </div>
-  <div class="vb-stage" tabindex="0"><canvas></canvas></div>
+  <div class="vb-stage" tabindex="0" aria-label="Карта">
+   <canvas></canvas>
+   <img data-ghost alt="" hidden draggable="false">
+  </div>
   <div class="vb-foot"><span data-size></span><span data-pos></span><span class="vb-peek-only"><i class="fa-solid fa-eye"></i> <span role="status" data-pov-note>Вся карта без тумана войны</span></span><div class="vb-spacer"></div>
    <div class="vb-peek-only" data-pov-legend hidden><span>Видно сейчас</span><span>Исследовано</span><span>Неизвестно</span></div>
    <div class="vb-peek-only vb-spacer"></div>
    <span class="vb-peek-only" data-pov-hint>Перетащите карту мышью · Esc для выхода</span>
+   <button type="button" data-b="paste" title="Вставить скопированные предметы • Ctrl+V" aria-label="Вставить предметы" hidden><i class="fa-solid fa-paste"></i><span>Вставить</span><strong data-clip-count></strong></button>
    <button data-b="minus" title="Уменьшить">−</button><button data-b="fit" title="По размеру окна">100%</button><button data-b="plus" title="Увеличить">+</button>
   </div>
  </section>

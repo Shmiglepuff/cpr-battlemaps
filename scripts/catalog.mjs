@@ -564,9 +564,7 @@ export class Library {
           e.dataTransfer.setData("text/plain", a.label);
           e.dataTransfer.effectAllowed = "copy";
         };
-        b.ondragend = () => {
-          ed.board.key = null;
-        };
+        b.ondragend = () => ed.board.endDrop();
       }
       body.append(b);
     }
@@ -624,6 +622,7 @@ export class Library {
       await this.toggle();
     } else {
       ed.board.cancel();
+      ed.board.angle = 0;
       ed.selected = null;
       ed.key = a;
       ed.tool = "prop";
