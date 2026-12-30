@@ -22,6 +22,12 @@ async function open(source) {
 }
 Hooks.once("init", () => {
   game.modules.get(ID).api = Object.freeze({ open });
+  game.settings.register(ID, "groupTemplates", {
+    scope: "user",
+    config: false,
+    type: Object,
+    default: { entries: [] },
+  });
   game.keybindings.register(ID, "open", {
     name: "VOLT · Батлмапы",
     restricted: true,

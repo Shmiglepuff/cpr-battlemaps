@@ -108,6 +108,7 @@ export class Board {
       e.stopPropagation();
       const a = this.ui,
         key = this.key;
+      if (key.groupId) return a.templates.place(e, key);
       const obj = this.placement(e);
       this.endDrop();
       if (a.index && key === "entry")
@@ -132,9 +133,11 @@ export class Board {
   }
   // This layer follows the pointer without redrawing the entire floor.
   showProp(e) {
+    this.hover = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
+    const key = this.key || this.ui.key;
+    if (key.groupId) return this.ui.templates.show(e, key);
     const o = this.placement(e);
     if (o.key === "entry" && this.ui.index) return this.hideProp();
-    this.hover = { clientX: e.clientX, clientY: e.clientY, altKey: e.altKey };
     const img = this.ghost,
       s = this.scale;
     const src = o.src || BASE + o.key + ".svg";
@@ -150,6 +153,7 @@ export class Board {
   hideProp() {
     this.hover = null;
     this.ghost.hidden = true;
+    this.ui.templates.ghost.hidden = true;
   }
   endDrop() {
     this.key = null;
@@ -215,6 +219,7 @@ export class Board {
       };
       return;
     }
+    if (t === "template") return a.templates.place(e, a.key);
     if (t === "frame") {
       this.drag = { frame: true, origin: p, matches: [] };
       return;
@@ -326,7 +331,8 @@ export class Board {
     a.q("[data-pos]").textContent =
       `${Math.min(a.plan.cols, Math.floor(pos.x / CELL) + 1)} · ${Math.min(a.plan.rows, Math.floor(pos.y / CELL) + 1)}`;
     if (!d) {
-      if (a.tool === "prop" && !e.buttons) this.showProp(e);
+      if ((a.tool === "prop" || a.tool === "template") && !e.buttons)
+        this.showProp(e);
       return;
     }
     if (d.pan) {

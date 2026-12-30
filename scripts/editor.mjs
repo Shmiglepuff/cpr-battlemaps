@@ -19,6 +19,7 @@ import {
 } from "./scene.mjs";
 import { changeUnit } from "./apartments.mjs";
 import { Library } from "./catalog.mjs";
+import { GroupTemplates } from "./group-templates.mjs";
 import { Board } from "./draw.mjs";
 import { Observer } from "./pov.mjs";
 const { ApplicationV2, HandlebarsApplicationMixin, DialogV2 } =
@@ -92,6 +93,7 @@ function groupPanel(count) {
     <h3>Выбрано предметов <span>${count}</span></h3>
     <p>Тяните за любой выделенный предмет. Shift + щелчок добавляет или убирает его.</p>
     <div class="vb-edit">${btn("rotate", "На 90°", "rotate")}${btn("duplicate", "Дубль", "clone")}${btn("remove", "Убрать", "trash")}</div>
+    ${btn("saveTemplate", "Сохранить шаблон", "bookmark")}
     ${btn("copy", "В буфер • Ctrl+C", "copy")}
     <div class="vb-label">Выровнять</div>
     <div class="vb-align">
@@ -288,6 +290,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     };
     this.board = new Board(this, this.q(".vb-stage"));
     this.library = new Library(this);
+    this.templates = new GroupTemplates(this);
     for (const node of this.root.querySelectorAll("[data-props] button")) {
       node.draggable = true;
       node.ondragstart = (e) => {
@@ -327,6 +330,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     this.redo = [];
     this.clipboard = null;
     this.tool = "select";
+    this.key = null;
     this.selected = null;
     this.board.reset();
     this.refresh();
@@ -473,7 +477,11 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         ? '<p class="vb-keys"><kbd>↑ ↓ ← →</kbd> Сдвинуть<br><kbd>Alt</kbd> + стрелка на 1 пиксель</p>'
         : "");
     this.q("[data-inspect]").innerHTML =
-      (group ? groupPanel(this.selection.length) : details) +
+      (key === "template"
+        ? this.templates.inspector(this.key)
+        : group
+          ? groupPanel(this.selection.length)
+          : details) +
       '<label>Привязка<select data-field="step">' +
       [
         [0, "Авто · по объекту"],
@@ -494,7 +502,8 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         "text",
         'maxlength="32"',
       );
-    const frame = this.q('[data-b="tool-frame"]');
+    this.templates.highlight();
+    const frame = this.q('.vb-controls [data-b="tool-frame"]');
     frame.classList.toggle("on", key === "frame");
     frame.setAttribute("aria-pressed", String(key === "frame"));
     this.root.dataset.tool = key;
@@ -657,6 +666,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       return this.handle("tool-select");
     }
     if (b.drag && !b.preview) return;
+    if (key === "frameTemplate") return this.handle("tool-frame");
     if (kind === "prop" && v === "entry" && this.index !== 0)
       return ui.notifications.info("Выберите первый этаж для входа группы.");
     if (kind === "tool" || kind === "prop") {
@@ -719,6 +729,8 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       return;
     }
     if (a?.unit && ["duplicate", "rotate"].includes(key)) return;
+    if (key === "rotate" && this.tool === "template")
+      return this.templates.rotate();
     if (key === "rotate" && this.tool === "prop" && (!a || !b.ghost.hidden)) {
       b.angle = (b.angle + 90) % 360;
       if (b.hover) b.showProp(b.hover);
@@ -803,7 +815,8 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
       this.selection = state.selection
         .map((i) => this.floor.items[i])
         .filter(Boolean);
-      if (this.selection.length > 1) this.tool = "select";
+      if (this.selection.length > 1 || this.tool === "template")
+        this.tool = "select";
       b.cancel();
       this.refresh();
       return;
@@ -817,6 +830,10 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
   }
   async command(key) {
     const scene = this.source;
+    if (key === "templates") return this.templates.toggle();
+    if (key === "closeTemplates") return this.templates.close();
+    if (key === "saveTemplate") return this.templates.save();
+    if (key.startsWith("template-")) return this.templates.action(key);
     if (key === "replace") return this.library.replaceSelected();
     if (key === "catalog") return this.library.toggle();
     if (key === "zip") return this.library.upload();

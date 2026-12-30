@@ -3,11 +3,19 @@
  <div class="vb-mark"><i class="fa-solid fa-layer-group"></i> VOLT <span>БАТЛМАПЫ</span></div>
  <input data-field="name" aria-label="Название карты" maxlength="64">
  <button data-b="catalog"><i class="fa-solid fa-boxes-stacked"></i> Из системы</button>
+ <button type="button" data-b="templates" aria-expanded="false" aria-controls="vb-templates" title="Сохранённые группы предметов"><i class="fa-solid fa-shapes"></i> Шаблоны <span data-template-count></span></button>
  <button data-b="new"><i class="fa-solid fa-plus"></i> Новая</button>
  <button data-b="library"><i class="fa-solid fa-folder-open"></i> Мои карты</button>
  <button data-b="publish" class="vb-primary"><i class="fa-solid fa-floppy-disk"></i> Создать сцену</button>
 </header>
 <div class="vb-layout">
+ <aside class="vb-rail" id="vb-templates" data-templates hidden>
+  <div class="vb-label">Мои шаблоны<button type="button" data-b="closeTemplates" title="К инструментам" aria-label="К инструментам"><i class="fa-solid fa-xmark"></i></button></div>
+  <input type="search" data-template-search aria-label="Поиск по шаблонам" placeholder="Найти шаблон">
+  <p data-template-hint></p>
+  <div data-template-list></div>
+  <button type="button" data-b="frameTemplate" title="Выделить предметы рамкой • M"><i class="fa-solid fa-vector-square"></i> Выделить рамкой</button>
+ </aside>
  <aside class="vb-rail" data-catalog hidden>
  <div class="vb-label">Библиотека<button data-b="catalog" aria-label="К инструментам" title="К инструментам"><i class="fa-solid fa-xmark"></i></button></div>
  <button data-b="replace" data-swap hidden title="Отменить замену"></button>
@@ -46,6 +54,7 @@
   <div class="vb-stage" tabindex="0" aria-label="Карта">
    <canvas></canvas>
    <img data-ghost alt="" hidden draggable="false">
+   <div data-group-ghost aria-hidden="true" hidden></div>
   </div>
   <div class="vb-foot"><span data-size></span><span data-pos></span><span class="vb-peek-only"><i class="fa-solid fa-eye"></i> <span role="status" data-pov-note>Вся карта без тумана войны</span></span><div class="vb-spacer"></div>
    <div class="vb-peek-only" data-pov-legend hidden><span>Видно сейчас</span><span>Исследовано</span><span>Неизвестно</span></div>

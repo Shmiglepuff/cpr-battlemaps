@@ -442,6 +442,7 @@ export class Library {
   }
   async toggle() {
     const open = this.box.hidden;
+    if (open && !this.ed.templates.box.hidden) this.ed.templates.close();
     if (!open && this.target) {
       this.stopReplace();
       this.ed.panel();
