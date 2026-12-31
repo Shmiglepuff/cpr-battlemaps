@@ -8,6 +8,15 @@ import {
   prop,
   item,
 } from "./plan.mjs";
+import { material } from "./materials.mjs";
+import { architecture, section } from "./architecture.mjs";
+import {
+  lampsFor,
+  reflections,
+  shade,
+  illuminate,
+  darkness,
+} from "./lighting.mjs";
 import { paintFloor, paintSight } from "./vision.mjs";
 import {
   enclosed,
@@ -451,7 +460,11 @@ export class Board {
       }
       const img = new Image();
       img.onload = () => {
-        if (this.el.isConnected) this.paint();
+        if (this.el.isConnected && !this.imageFrame)
+          this.imageFrame = requestAnimationFrame(() => {
+            this.imageFrame = null;
+            this.paint();
+          });
       };
       img.src = name.startsWith("@") ? name.slice(1) : BASE + name;
       images.set(name, img);
@@ -527,37 +540,40 @@ export class Board {
         g.fillRect(0, 0, W, H);
       }
     } else {
-      draw(
-        f.art ? "@" + f.art : f.bg ? f.bg + ".webp" : f.base + ".svg",
-        0,
-        0,
-        W,
-        H,
-      );
+      const base = f.art || f.bg ? null : f.base;
+      if (base) material(g, base, 0, 0, W, H);
+      else draw(f.art ? "@" + f.art : f.bg + ".webp", 0, 0, W, H);
+      const surfaces = [];
       for (const o of f.items)
-        if (o.unit) draw("@" + o.src, o.x, o.y, o.w, o.h);
-      for (const o of objs)
-        if (o.type === "room" || o.type === "floor")
-          draw(o.base + ".svg", o.x, o.y, o.w, o.h);
-      for (const { c, baked, door, wall } of structure(objs)) {
-        if (!baked) {
-          const len = Math.hypot(c[2] - c[0], c[3] - c[1]);
-          draw(
-            (door ? "door" : wall?.sight === 0 ? "glass" : "wall") + ".svg",
-            (c[2] + c[0] - len) / 2,
-            (c[3] + c[1]) / 2 - 6,
-            len,
-            12,
-            c[0] === c[2] ? 90 : 0,
-          );
+        if (o.unit) {
+          draw("@" + o.src, o.x, o.y, o.w, o.h);
+          surfaces.push(o);
         }
-        if (!this.preview && (this.overlay || !baked))
+      for (const o of objs)
+        if (o.type === "room" || o.type === "floor") {
+          material(g, o.base, o.x, o.y, o.w, o.h);
+          surfaces.push(o);
+        }
+      const segments = structure(objs);
+      const lamps = lampsFor(objs, segments, a.plan.power);
+      reflections(g, lamps, base, surfaces, W, H);
+      architecture(g, segments.filter((o) => !o.baked).map(section));
+      for (const o of objs) {
+        if (o.type !== "prop" || o.baked || o.unit || o.key === "entry")
+          continue;
+        const name = o.src ? "@" + o.src : o.key + ".svg";
+        shade(g, o, this.img(name), lamps);
+        draw(name, o.x, o.y, o.w, o.h, o.rotation);
+      }
+      darkness(g, a.plan.power, W, H);
+      illuminate(g, lamps);
+      if (!this.preview && this.overlay)
+        for (const { c, baked, door } of segments)
           line(
             c,
             door ? "#67fddb" : baked ? red : "#91aabc",
             (door ? 3 : 1.5) / s,
           );
-      }
     }
     if (this.preview?.grid ?? this.grid) {
       for (let x = CELL; x < W; x += CELL)
@@ -566,20 +582,29 @@ export class Board {
         line([0, y, W, y], "#d4ebff2a", 0.8 / s);
     }
     for (const o of objs) {
-      const { x, y, w, h } = o;
-      if (o.type === "prop" && !o.baked && !o.unit && o.key !== "entry")
-        draw(o.src ? "@" + o.src : o.key + ".svg", x, y, w, h, o.rotation);
-      if (o.type === "light") {
-        const r = (o.radius * CELL) / 2,
-          glow = g.createRadialGradient(x, y, 0, x, y, r);
-        glow.addColorStop(0, o.color + "78");
-        glow.addColorStop(1, o.color + "00");
-        g.fillStyle = glow;
-        g.fillRect(x - r, y - r, 2 * r, 2 * r);
-        if (this.preview) continue;
+      const { x, y } = o;
+      if (o.type === "light" && !this.preview) {
         g.beginPath();
+        if (o === a.selected && (o.light?.angle ?? 360) < 360) {
+          const dir = (((o.rotation || 0) + 90) * Math.PI) / 180,
+            half = (o.light.angle * Math.PI) / 360;
+          const len = Math.min((o.radius * CELL) / 2, 80 / s);
+          for (const ang of [dir - half, dir + half]) {
+            line(
+              [x, y, x + len * Math.cos(ang), y + len * Math.sin(ang)],
+              "#ffffff98",
+              1 / s,
+            );
+          }
+          g.beginPath();
+        }
         g.arc(x, y, 5 / s, 0, 7);
-        g.fillStyle = o.color;
+        g.fillStyle =
+          a.plan.power === "off"
+            ? "#192834"
+            : a.plan.power === "emergency"
+              ? "#ff4925"
+              : o.color;
         g.fill();
         g.strokeStyle = "white";
         g.lineWidth = 1 / s;

@@ -1,4 +1,14 @@
-import { CELL } from "./plan.mjs";
+import {
+  floorKey,
+  liveLayout,
+  grounds,
+  structures,
+  tileModel,
+} from "./scene-art.mjs";
+import { material } from "./materials.mjs";
+import { shade, illuminate, darkness } from "./lighting.mjs";
+import { ID, CELL } from "./plan.mjs";
+import { polygon, trace } from "./rays.mjs";
 
 const idOf = (d) => d?.id ?? d?._id ?? d;
 const onFloor = (d, level) =>
@@ -6,60 +16,6 @@ const onFloor = (d, level) =>
   (!d.levels ||
     !(d.levels.size ?? d.levels.length) ||
     [...d.levels].includes(level));
-const tau = Math.PI * 2;
-function polygon({ points }) {
-  const shape = new Path2D();
-  if (points?.length >= 6) {
-    shape.moveTo(points[0], points[1]);
-    for (let i = 2; i < points.length; i += 2)
-      shape.lineTo(points[i], points[i + 1]);
-    shape.closePath();
-  }
-  return shape;
-}
-
-// There is no canvas geometry for an unpublished map or an unviewed floor.
-// Trace both sides of each corner so even a narrow doorway casts a shadow.
-function trace({ x, y, rotation = 0 }, range, angle = 360, edges = []) {
-  const start = ((rotation + 90 - angle / 2) * Math.PI) / 180,
-    span = (angle * Math.PI) / 180;
-  const rays = [];
-  for (let i = 0; i <= 144; i++) rays.push((span * i) / 144);
-  for (const { c } of edges)
-    for (const j of [0, 2]) {
-      const a =
-        (((Math.atan2(c[j + 1] - y, c[j] - x) - start) % tau) + tau) % tau;
-      for (const d of [a - 0.00001, a, a + 0.00001])
-        if (d >= 0 && d <= span) rays.push(d);
-    }
-  const points = angle < 360 ? [x, y] : [];
-  for (const ray of rays.sort((a, b) => a - b)) {
-    const dx = Math.cos(start + ray),
-      dy = Math.sin(start + ray);
-    let far = range,
-      limited = Infinity;
-    for (const {
-      c: [a, b, u, v],
-      half,
-    } of edges) {
-      const vx = u - a,
-        vy = v - b,
-        det = dx * vy - dy * vx;
-      if (Math.abs(det) < 1e-8) continue;
-      const t = ((a - x) * vy - (b - y) * vx) / det,
-        k = ((a - x) * dy - (b - y) * dx) / det;
-      if (t < 0.0001 || t > far || k < 0 || k > 1) continue;
-      if (half) {
-        if (Math.abs(t - limited) < 0.0001) continue;
-        far = Math.min(far, Math.max(t, limited));
-        limited = Math.min(t, limited);
-      } else far = t;
-    }
-    points.push(x + dx * far, y + dy * far);
-  }
-  return polygon({ points });
-}
-
 function castVision(token, others, point, carrying) {
   const obj = token.object;
   // A detached source uses Foundry's wall / lighting backends. It is never
@@ -140,7 +96,11 @@ function illumination(s, level, native, others, hero, edges) {
         carried = light;
         continue;
       }
-      lamps.push({ ...light.data, shape: polygon(light.shape) });
+      lamps.push({
+        ...light.data,
+        fixture: light.object?.document?.flags?.[ID]?.fixture,
+        shape: polygon(light.shape),
+      });
     }
     const at = (point) => {
       if (!carried) return lamps;
@@ -174,7 +134,7 @@ function illumination(s, level, native, others, hero, edges) {
       p,
       radius,
       config.angle,
-      config.walls === false ? [] : edges,
+      (p.walls ?? config.walls) === false ? [] : edges,
     );
     list.push({
       shape,
@@ -182,6 +142,9 @@ function illumination(s, level, native, others, hero, edges) {
       x: p.x,
       y: p.y,
       alpha: config.alpha,
+      fixture: p.flags?.[ID]?.fixture,
+      rotation: p.rotation,
+      angle: config.angle,
       color: config.color,
       vision: config.vision,
     });
@@ -374,6 +337,11 @@ export async function makeView(s, lvl, hero, user, isPlaced, cache) {
     bg,
     assets,
     tiles,
+    power: s.flags?.[ID]?.plan?.power,
+    layout: liveLayout(
+      tiles,
+      [...s.walls].filter((t) => onFloor(t, level)),
+    ),
     mask,
     w,
     h,
@@ -542,33 +510,29 @@ function texture(g, b, t, isToken = false) {
 
 export function paintFloor(g, b, view) {
   const { bg, w, h, tiles, global, lamps } = view;
-  const image = b.img("@" + bg);
-  if (image) g.drawImage(image, 0, 0, w, h);
-  for (const tile of tiles) texture(g, b, tile);
+  const base = floorKey(bg),
+    layout = view.layout;
+  if (base) material(g, base, 0, 0, w, h);
+  else {
+    const image = b.img("@" + bg);
+    if (image) g.drawImage(image, 0, 0, w, h);
+  }
+  for (const t of tiles)
+    if (t.sort < 0 && !layout.details.has(t)) texture(g, b, t);
+  grounds(g, layout, base, w, h, lamps);
+  structures(g, layout);
+  for (const t of tiles)
+    if (t.sort >= 0 && !layout.details.has(t)) {
+      if (layout.furniture.has(t))
+        shade(g, tileModel(t), b.img("@" + t.texture.src), lamps);
+      texture(g, b, t);
+    }
   if (!global) {
     g.fillStyle = "rgba(3,8,24,.29)";
     g.fillRect(0, 0, w, h);
   }
-  for (const { x, y, radius, shape, color, alpha } of lamps) {
-    if (!(radius > 0)) continue;
-    g.save();
-    g.clip(shape);
-    g.globalCompositeOperation = "screen";
-    g.globalAlpha = Math.min(1, (alpha ?? 0.24) + (global ? 0 : 0.14));
-    const glow = g.createRadialGradient(x, y, 0, x, y, radius);
-    glow.addColorStop(
-      0,
-      typeof color === "string"
-        ? color
-        : color == null
-          ? "#e8ecff"
-          : "#" + Number(color).toString(16).padStart(6, "0").slice(-6),
-    );
-    glow.addColorStop(1, "transparent");
-    g.fillStyle = glow;
-    g.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-    g.restore();
-  }
+  darkness(g, view.power, w, h);
+  illuminate(g, lamps);
 }
 
 export function paintSight(g, b, { mask, w, h, tokens, hero, virtual }) {
@@ -578,7 +542,7 @@ export function paintSight(g, b, { mask, w, h, tokens, hero, virtual }) {
   const r = (CELL * Math.max(hero.width, hero.height)) / 2;
   g.save();
   g.beginPath();
-  g.arc(x, y, r, 0, tau);
+  g.arc(x, y, r, 0, Math.PI * 2);
   g.fillStyle = "#082630";
   g.fill();
   g.save();

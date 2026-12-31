@@ -342,7 +342,7 @@ export function fromScene(s) {
               bright: (c.bright * 2) / distance,
               dim: (c.dim * 2) / distance,
               angle: c.angle,
-              walls: c.walls,
+              walls: l.walls ?? c.walls,
               attenuation: c.attenuation,
             },
             rotation: l.rotation,

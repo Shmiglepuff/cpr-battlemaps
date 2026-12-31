@@ -2,6 +2,8 @@
 import { Editor, city, playScene } from "./editor.mjs";
 import { getPlan, built } from "./scene.mjs";
 import { PIN, ID } from "./plan.mjs";
+import { registerArt } from "./canvas-art.mjs";
+registerArt();
 let app;
 async function open(source) {
   if (!game.user?.isGM) return;

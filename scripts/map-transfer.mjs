@@ -1,3 +1,4 @@
+import { fixtures, powerModes } from "./lighting.mjs";
 import { floors, props } from "./plan.mjs";
 import { libraryData } from "./rooms.mjs";
 import { pack, readPack, installImages } from "./transfer-archive.mjs";
@@ -46,6 +47,10 @@ function lamp(o, out) {
   check(/^#[a-f0-9]{6}$/i.test(name(o.color)));
   out.color = o.color;
   out.radius = number(o.radius, 0);
+  if (o.fixture !== undefined) {
+    check(typeof o.fixture === "string" && Object.hasOwn(fixtures, o.fixture));
+    out.fixture = o.fixture;
+  }
   if (!o.light) return;
   const light = {};
   check(typeof o.light === "object" && !Array.isArray(o.light));
@@ -58,6 +63,8 @@ function lamp(o, out) {
 
 function furnishing(o, out, asset) {
   check(out.w > 0 && out.h > 0);
+  if (o.shadowHeight !== undefined)
+    out.shadowHeight = integer(o.shadowHeight, 0, 3);
   out.key = name(o.key);
   out.name = name(o.name);
   out.rotation = number(o.rotation ?? 0);
@@ -135,6 +142,12 @@ function planCopy(plan, asset) {
     cols: integer(plan.cols, 1, 512),
     rows: integer(plan.rows, 1, 512),
   };
+  if (plan.power !== undefined) {
+    check(
+      typeof plan.power === "string" && Object.hasOwn(powerModes, plan.power),
+    );
+    copy.power = plan.power;
+  }
   let count = 0;
   copy.levels = plan.levels.map((level) => {
     check(level && Array.isArray(level.items));

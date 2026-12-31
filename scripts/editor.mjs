@@ -17,6 +17,14 @@ import {
   network,
   enter,
 } from "./scene.mjs";
+import {
+  fixtures,
+  heights,
+  profile,
+  powerModes,
+  restsOn,
+} from "./lighting.mjs";
+import { swatch } from "./materials.mjs";
 import { changeUnit } from "./apartments.mjs";
 import { Library } from "./catalog.mjs";
 import { GroupTemplates } from "./group-templates.mjs";
@@ -209,7 +217,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     this.q("[data-floor]").innerHTML = Object.entries(floors)
       .map(
         ([k, v]) =>
-          `<button data-b="base-${k}" title="${v}" style="background-image:url(${BASE}${k}.svg)">${v}</button>`,
+          `<button data-b="base-${k}" title="${v}" style="background-image:url(${swatch(k)})">${v}</button>`,
       )
       .join("");
     this.q("[data-props]").innerHTML = Object.entries(props)
@@ -422,12 +430,38 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
     this.q('[data-b="paste"]').hidden = !this.clipboard;
     this.q("[data-clip-count]").textContent =
       this.clipboard?.items.length ?? "";
+    const items = this.floor.items;
+    const support =
+      isFurnishing(o) && items.some((t) => isFurnishing(t) && restsOn(o, t));
+    const contents =
+      isFurnishing(o) &&
+      items
+        .slice(items.indexOf(o) + 1)
+        .some((t) => isFurnishing(t) && restsOn(t, o));
     const details =
-      `<h3>${esc(focus)}</h3><p>${esc(o?.unit ? "Смена планировки обновит перегородки санузла." : tools[key]?.[2] || "Наведите на карту и нажмите R для поворота. Щелчок ставит предмет, Esc завершает расстановку.")}</p>` +
+      `<h3>${esc(focus)}</h3><p>${esc(o?.type === "light" ? "Луч направлен вниз при 0°, влево при 90°. Выбор источника задаёт угол луча." : o?.unit ? "Смена планировки обновит перегородки санузла." : tools[key]?.[2] || "Наведите на карту и нажмите R для поворота. Щелчок ставит предмет, Esc завершает расстановку.")}</p>` +
       (o && !o.unit
         ? `<div class="vb-edit">${o.key ? btn("rotate", "На 90°", "rotate") : ""}${o.key === "entry" ? "" : btn("duplicate", "Дубль", "clone")}${btn("remove", "Убрать", "trash")}</div>`
         : "") +
-      (isFurnishing(o) ? btn("copy", "В буфер • Ctrl+C", "copy") : "") +
+      (isFurnishing(o)
+        ? '<label>Высота и тень<select data-field="shadowHeight">' +
+          option(
+            "",
+            "Авто · " + heights[profile({ ...o, shadowHeight: null })],
+            o.shadowHeight == null,
+          ) +
+          heights
+            .map((name, i) => option(i, name, o.shadowHeight === i))
+            .join("") +
+          "</select></label>" +
+          (support
+            ? btn("support", "Положить на поверхность", "layer-group")
+            : "") +
+          (contents
+            ? btn("together", "Переместить вместе", "up-down-left-right")
+            : "") +
+          btn("copy", "В буфер • Ctrl+C", "copy")
+        : "") +
       (o?.src && !o.unit
         ? '<div class="vb-edit">' +
           btn("front", "Поверх", "angles-up") +
@@ -465,14 +499,51 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         ? `<label><input type="checkbox" data-field="obscures" ${o.obscures ? "checked" : ""}> Закрывает обзор</label>`
         : "") +
       (o?.type === "light" || key === "light"
-        ? field("Цвет", "color", o?.color || this.color, "color") +
+        ? '<div class="vb-light-fields">' +
+          field("Цвет", "color", o?.color || this.color, "color") +
           field(
             "Радиус, м",
             "radius",
             o?.radius || this.radius,
             "number",
             'min="1" max="40"',
-          )
+          ) +
+          "</div>"
+        : "") +
+      (o?.type === "light"
+        ? '<label>Источник<select data-field="fixture">' +
+          Object.entries(fixtures)
+            .map(([v, [title]]) =>
+              option(v, title, (o.fixture ?? "point") === v),
+            )
+            .join("") +
+          "</select></label>" +
+          '<div class="vb-light-fields">' +
+          field(
+            "Сила, %",
+            "intensity",
+            Math.round((o.light?.alpha ?? 0.21) * 100),
+            "number",
+            'min="0" max="100"',
+          ) +
+          field(
+            "Угол луча, °",
+            "cone",
+            o.light?.angle ?? 360,
+            "number",
+            'min="1" max="360"',
+          ) +
+          "</div>" +
+          field(
+            "Направление, °",
+            "direction",
+            o.rotation ?? 0,
+            "number",
+            'min="0" max="359"',
+          ) +
+          '<label><input type="checkbox" data-field="walls" ' +
+          (o.light?.walls === false ? "" : "checked") +
+          "> Учитывать стены</label>"
         : "") +
       (isFurnishing(o) && key === "select"
         ? '<p class="vb-keys"><kbd>↑ ↓ ← →</kbd> Сдвинуть<br><kbd>Alt</kbd> + стрелка на 1 пиксель</p>'
@@ -483,6 +554,13 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         : group
           ? groupPanel(this.selection.length)
           : details) +
+      '<label>Питание карты<select data-field="power">' +
+      Object.entries(powerModes)
+        .map(([v, title]) =>
+          option(v, title, (this.plan.power ?? "normal") === v),
+        )
+        .join("") +
+      "</select></label>" +
       '<label>Привязка<select data-field="step">' +
       [
         [0, "Авто · по объекту"],
@@ -557,6 +635,29 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         o.rotation = ((Math.round(t.valueAsNumber) % 360) + 360) % 360;
         this.board.clamp(o);
       }
+      if (k === "power") {
+        if (t.value === "normal") delete this.plan.power;
+        else if (Object.hasOwn(powerModes, t.value)) this.plan.power = t.value;
+      }
+      if (k === "shadowHeight" && isFurnishing(o)) {
+        if (t.value === "") delete o.shadowHeight;
+        else o.shadowHeight = Number(t.value);
+      }
+      if (o?.type === "light") {
+        const limit = (min, max) =>
+          Math.round(Math.max(min, Math.min(max, Number(t.value))));
+        if (k === "direction") o.rotation = limit(0, 359);
+        if (["intensity", "cone", "walls", "fixture"].includes(k)) {
+          const light = (o.light ??= { dim: o.radius, bright: 0, alpha: 0.21 });
+          if (k === "fixture" && Object.hasOwn(fixtures, t.value)) {
+            o.fixture = t.value;
+            light.angle = fixtures[t.value][1];
+          }
+          if (k === "intensity") light.alpha = limit(0, 100) / 100;
+          if (k === "cone") light.angle = limit(1, 360);
+          if (k === "walls") light.walls = t.checked;
+        }
+      }
       if (k === "pin") this.plan.pin = t.value;
       if (k === "name") this.plan.name = t.value.trim() || this.plan.name;
       if (k === "level") this.floor.name = t.value.trim() || this.floor.name;
@@ -586,7 +687,7 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         o[k] = this[k];
         if (o.light && k === "radius") {
           o.light.dim = o.radius;
-          o.light.bright = Math.min(o.radius, o.light.bright);
+          o.light.bright = Math.min(o.radius, o.light.bright ?? 0);
         }
       }
     });
@@ -751,6 +852,29 @@ export class Editor extends HandlebarsApplicationMixin(ApplicationV2) {
         if (key === "front") items.push(a);
         else items.unshift(a);
       });
+      return;
+    }
+    if (key === "support" && isFurnishing(a)) {
+      const items = this.floor.items;
+      if (items.some((t) => isFurnishing(t) && restsOn(a, t)))
+        this.change(() => {
+          items.splice(items.indexOf(a), 1);
+          items.push(a);
+          a.shadowHeight = 1;
+        });
+      return;
+    }
+    if (key === "together" && isFurnishing(a)) {
+      const items = this.floor.items;
+      this.selection = [
+        a,
+        ...items
+          .slice(items.indexOf(a) + 1)
+          .filter((t) => isFurnishing(t) && restsOn(t, a)),
+      ];
+      this.tool = "select";
+      this.panel();
+      b.paint();
       return;
     }
     if (key === "remove") {

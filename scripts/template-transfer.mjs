@@ -36,6 +36,14 @@ function layout(item) {
   );
   check(w >= 1 && h >= 1 && hp >= 0 && hp <= 200);
   const out = { type: "prop", key, name, x, y, w, h, rotation, hp };
+  if (item.shadowHeight !== undefined) {
+    check(
+      Number.isInteger(item.shadowHeight) &&
+        item.shadowHeight >= 0 &&
+        item.shadowHeight <= 3,
+    );
+    out.shadowHeight = item.shadowHeight;
+  }
   if (hit != null) {
     check(
       Array.isArray(hit) &&

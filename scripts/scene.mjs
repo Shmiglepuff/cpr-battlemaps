@@ -1,4 +1,5 @@
-import { BASE, ID, CELL, props, sides, structure, bounds } from "./plan.mjs";
+import { BASE, ID, CELL, props, sides, structure } from "./plan.mjs";
+import { lampConfig } from "./lighting.mjs";
 const uid = () => foundry.utils.randomID();
 const flags = (data) => ({ [ID]: data });
 const gm = () => {
@@ -77,16 +78,9 @@ export function sceneData(plan) {
           x,
           y,
           rotation: a.rotation || 0,
-          config: a.light
-            ? { ...a.light, color: a.color }
-            : {
-                color: a.color,
-                alpha: 0.21,
-                bright: 0,
-                dim: a.radius,
-                animation: { type: "pulse", speed: 2, intensity: 1 },
-              },
+          ...lampConfig(a, plan.power),
           flags: flags({
+            ...(a.fixture ? { fixture: a.fixture } : {}),
             device: "light",
             name: "Неон " + (lights.length + 1),
           }),
@@ -137,6 +131,7 @@ export function sceneData(plan) {
         });
       } else {
         const t = tile(a.key, x, y, w, h, a.rotation, 100 + order++, {
+          ...(a.shadowHeight != null ? { shadowHeight: a.shadowHeight } : {}),
           max: a.hp,
           hp: a.hp,
         });
@@ -188,7 +183,7 @@ export function sceneData(plan) {
           (y + v) / 2 - 6,
           size,
           12,
-          x === u ? 90 : 0,
+          (Math.atan2(v - y, u - x) * 180) / Math.PI,
           10,
         );
       }
@@ -208,7 +203,11 @@ export function sceneData(plan) {
       alpha: 0.16,
     },
     tokenVision: true,
-    environment: { darknessLevel: 0.12, globalLight: { enabled: true } },
+    environment: {
+      darknessLevel:
+        plan.power === "off" ? 0.82 : plan.power === "emergency" ? 0.56 : 0.12,
+      globalLight: { enabled: true },
+    },
     navigation: false,
     active: false,
     levels,
